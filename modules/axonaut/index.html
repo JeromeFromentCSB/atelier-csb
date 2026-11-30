@@ -608,7 +608,8 @@
           <input type="radio" name="commandeInvoiceFilter" value="facturees" style="cursor:pointer;"> Facturées
         </label>
       </div>
-      <button class="btn ghost" id="scanBtn" title="Valider une ligne de fabrication ou l'expédition en bipant le QR code du bon de fabrication (douchette) ou en collant son lien">🔫 Scanner</button>
+      <button class="btn ghost" id="commandeToggleAll" title="Ouvrir ou fermer tous les clients affichés">Tout déplier</button>
+      <button class="btn ghost" id="scanBtn"title="Valider une ligne de fabrication ou l'expédition en bipant le QR code du bon de fabrication (douchette) ou en collant son lien">🔫 Scanner</button>
       <button class="btn primary" id="refreshBtn">↻ Actualiser</button>
       <button class="btn ghost icon" id="columnPickerBtn" title="Choisir les colonnes affichées">☰</button>
       <button class="btn ghost icon" id="addrBookBtn" title="Carnet d'adresses">📇</button>
@@ -1125,6 +1126,8 @@
       <select id="avFilter" title="Commandes affichées">
         <option value="cours">Commandes en cours</option>
         <option value="finies">Commandes finies</option>
+        <option value="finies_nf">Commandes finies non facturées</option>
+        <option value="finies_f">Commandes finies facturées</option>
         <option value="tous">Toutes</option>
       </select>
       <input type="text" id="avSearch" placeholder="Rechercher (commande, client, article)…" style="min-width:280px;">
@@ -5732,6 +5735,14 @@ function render(){
     byClient[key].push(r);
   });
   const clientNames = Object.keys(byClient).sort((a,b) => a.localeCompare(b));
+  const toggleAllBtn = document.getElementById('commandeToggleAll');
+  const allOpen = clientNames.every(c => expandedCommandeClients.has(c));
+  toggleAllBtn.textContent = allOpen ? 'Tout replier' : 'Tout déplier';
+  toggleAllBtn.onclick = () => {
+    clientNames.forEach(c => { if(allOpen) expandedCommandeClients.delete(c); else expandedCommandeClients.add(c); });
+    saveExpandedCommandeClients();
+    render();
+  };
 
   tbody.innerHTML = clientNames.map(client => {
     const rows = byClient[client];
@@ -6226,6 +6237,14 @@ function avTh(k, t){
   const arrow = avSort.col === k ? (avSort.dir === 1 ? ' ▲' : ' ▼') : '';
   return `<th data-sort="${k}" style="cursor:pointer; user-select:none;" title="Trier par ${t.toLowerCase()}">${t}${arrow}</th>`;
 }
+// Bouton « Facturer » : mêmes conditions que dans la fiche commande, actif seulement une fois l'expédition validée.
+function avInvoiceCell(o){
+  const r = o.r;
+  const can = isAdminUser() && isModuleOrder(r) && r.moduleRec.statut === 'accepte' && CSBAuth.can('devis', 'facturer');
+  if(!can) return o.facturee ? '<span style="color:var(--silk-green,#2E7D32); font-weight:700; font-size:.8rem;">✔ Facturée</span>' : '—';
+  const partials = r.moduleRec.data && (r.moduleRec.data.facturesPartielles || []).length;
+  return `<button class="btn primary av-invoice" data-id="${escapeHtml(String(r.contractId))}" style="padding:3px 10px; font-size:.76rem;${o.expAt ? '' : ' opacity:.45; cursor:not-allowed;'}"${o.expAt ? '' : ' disabled title="Disponible après validation de l\'expédition"'}>${partials ? '🧾 Facturer le reste' : '🧾 Facturer dans Axonaut'}</button>`;
+}
 function avRender(){
   const filter = document.getElementById('avFilter').value;
   const q = document.getElementById('avSearch').value.trim().toLowerCase();
@@ -6233,6 +6252,8 @@ function avRender(){
     // finie = toutes les lignes validées ET expédition bipée
     const finie = o.pct !== null && o.pct >= 100 && !!o.expAt;
     if(filter === 'finies') return finie;
+    if(filter === 'finies_nf') return finie && !o.facturee;
+    if(filter === 'finies_f') return finie && o.facturee;
     if(filter === 'cours') return !finie && !o.facturee;
     return true;
   });
@@ -6252,19 +6273,19 @@ function avRender(){
     const col = o.pct >= 100 ? 'var(--silk-green,#2E7D32)' : (o.pct > 0 ? '#C98A1B' : 'var(--muted)');
     return `<div style="display:flex; align-items:center; gap:6px; min-width:150px;"><span style="flex:1; height:6px; background:var(--paper-2,#eee); border-radius:999px; overflow:hidden;"><span style="display:block; height:100%; width:${Math.min(100, o.pct)}%; background:${col};"></span></span><b style="color:${col}; font-size:.8rem;">${o.pct} %</b><span style="font-size:.72rem; color:var(--muted);">${fmtQty(o.done)}/${fmtQty(o.tot)}</span></div>`;
   };
-  body.innerHTML = `<table class="sc-table"><thead><tr><th></th>${[['num', 'Commande'], ['client', 'Client']].map(([k, t]) => avTh(k, t)).join('')}<th>Avancement</th>${avTh('bip', 'Dernier bip')}<th>Expédition</th></tr></thead><tbody>` +
+  body.innerHTML = `<table class="sc-table"><thead><tr><th></th>${[['num', 'Commande'], ['client', 'Client']].map(([k, t]) => avTh(k, t)).join('')}<th>Avancement</th>${avTh('bip', 'Dernier bip')}<th>Expédition</th><th>Facturation</th></tr></thead><tbody>` +
     rows.map((o, i) => {
       const id = String(o.r.contractId), open = avAllOpen || avOpenSet.has(id);
       const head = `<tr class="sc-row" data-id="${escapeHtml(id)}" style="${open ? 'background:var(--paper);' : ''}"><td style="width:20px;">${o.items.length ? (open ? '▾' : '▸') : ''}</td>
         <td style="white-space:nowrap; font-weight:700;">${escapeHtml(o.r.numeroCommande || id)}</td><td>${escapeHtml(o.r.clientCompany || o.r.nomSoc || '')}</td>
         <td>${bar(o)}</td><td style="white-space:nowrap;">${fd(o.lastBip)}</td>
-        <td style="white-space:nowrap;">${o.expAt ? '🚚 ' + fd(o.expAt) : '—'}</td></tr>`;
+        <td style="white-space:nowrap;">${o.expAt ? '🚚 ' + fd(o.expAt) : '—'}</td><td style="white-space:nowrap;">${avInvoiceCell(o)}</td></tr>`;
       if(!open) return head;
       const sub = o.items.map(x => `<tr style="background:var(--paper);"><td></td>
         <td style="white-space:nowrap; color:var(--muted); font-size:.78rem;">${escapeHtml(x.ref)}</td>
         <td colspan="2">${x.full ? '✅' : (x.done > 0 ? '🟡' : '⬜')} ${escapeHtml(x.titre)} <span style="color:var(--muted);">${x.tot ? fmtQty(x.done) + '/' + fmtQty(x.tot) : ''}</span></td>
         <td style="white-space:nowrap;">${x.full ? fd(x.at) : '—'}</td><td style="color:var(--muted); font-size:.78rem;">${escapeHtml(x.by)}</td></tr>`).join('');
-      return head + sub + `<tr style="background:var(--paper);"><td></td><td colspan="5"><a href="#" class="av-open" data-id="${escapeHtml(id)}" style="font-size:.8rem;">Ouvrir la commande →</a></td></tr>`;
+      return head + sub + `<tr style="background:var(--paper);"><td></td><td colspan="6"><a href="#" class="av-open" data-id="${escapeHtml(id)}" style="font-size:.8rem;">Ouvrir la commande →</a></td></tr>`;
     }).join('') + '</tbody></table>';
   body.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => {
     const c = th.dataset.sort;
@@ -6275,6 +6296,11 @@ function avRender(){
     const id = tr.dataset.id;
     if(avOpenSet.has(id)) avOpenSet.delete(id); else avOpenSet.add(id);
     avRender();
+  }));
+  body.querySelectorAll('.av-invoice').forEach(b => b.addEventListener('click', e => {
+    e.stopPropagation();
+    const c = contracts.find(x => String(x.contractId) === b.dataset.id);
+    if(c && c.moduleRec) openInDevisTab({ recId: c.moduleRec.id, invoice: true, returnTo: c.contractId });
   }));
   body.querySelectorAll('.av-open').forEach(a => a.addEventListener('click', async e => {
     e.preventDefault();

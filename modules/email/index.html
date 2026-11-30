@@ -1355,6 +1355,7 @@ const dmBodyCache = {};         // uid → message complet
 let dmDevisLinks = {};          // threadId → [{ id, numero, statut }]
 const DM_VIEWS = {
   atraiter:    { label: 'Demandes à traiter', icon: '📥' },
+  commandes:   { label: 'Commandes à traiter', icon: '📦' },
   traitees:    { label: 'Traitées',           icon: '✅' }
 };
 const DM_STATUT_DEVIS = { brouillon: 'Brouillon', envoye: 'Envoyé', accepte: 'Commande', facture: 'Facturé', refuse: 'Refusé', annule: 'Annulé' };
@@ -1435,7 +1436,8 @@ function dmRenderFolders(){
   if(!box) return;
   if(!dmHasHost()){ box.innerHTML = ''; return; }
   const c = DM.counts(dmData.threads);
-  const n = { atraiter: c.atraiter, sansreponse: c.noReply, atrier: dmData.suggestions.length, traitees: '' };
+  const nCmd = dmData.threads.filter(t => t.etat === 'atraiter' && t.type === 'commande').length;
+  const n = { atraiter: c.atraiter - nCmd, commandes: nCmd, sansreponse: c.noReply, atrier: dmData.suggestions.length, traitees: '' };
   box.innerHTML = `<div class="dm-folders-head">Demandes${dmLoading ? ' …' : ''}</div>` + Object.entries(DM_VIEWS).map(([k, v]) => `
     <div class="folder-item ${dmView === k ? 'active' : ''}" data-dmview="${k}">
       <span class="ic">${v.icon}</span><span class="nm">${v.label}</span>${n[k] ? `<span class="dm-n ${k === 'sansreponse' || (k === 'atraiter' && c.unread) ? 'hot' : ''}">${n[k]}</span>` : ''}
@@ -1483,7 +1485,8 @@ function dmVisibleThreads(){
   const match = t => !q || dmNorm([t.subject, t.contactName, t.contactEmail, dmClientName(t)].join(' ')).includes(q);
   if(dmView === 'atrier') return dmData.suggestions.filter(match);
   return dmData.threads.filter(t => {
-    if(dmView === 'atraiter' && t.etat !== 'atraiter') return false;
+    if(dmView === 'atraiter' && (t.etat !== 'atraiter' || t.type === 'commande')) return false;
+    if(dmView === 'commandes' && (t.etat !== 'atraiter' || t.type !== 'commande')) return false;
     if(dmView === 'sansreponse' && !t.noReply) return false;
     if(dmView === 'traitees' && t.etat !== 'traite') return false;
     return match(t);
@@ -1560,10 +1563,11 @@ function dmActionsHtml(t, isSug){
   const del = '<span class="dm-sep"></span>' + b('print', '🖨️ Imprimer', '', 'Imprimer toute la conversation') + b('delete', '🗑️ Supprimer', 'danger-soft', 'Déplace vers la Corbeille (récupérable)');
   if(isSug) return b('etat:atraiter', '📥 À traiter', 'primary', 'Mettre ce mail dans les demandes à traiter') +
     b('etat:traite', '✅ Déjà traité', '', 'Ancien mail déjà traité : ne plus le proposer') + b('ignore', '✕ Pas une demande', '', 'Ne plus proposer ce mail') + del;
-  const aT = t.etat === 'atraiter', tr = t.etat === 'traite';
+  const aT = t.etat === 'atraiter', tr = t.etat === 'traite', cmd = t.type === 'commande';
   return b('create:prix', '📝 Créer le devis', 'primary') +
     '<span class="dm-sep"></span>' +
-    b(aT ? 'untype:all' : 'etat:atraiter', '📥 À traiter' + (aT ? ' ✓' : ''), aT ? 'active' : '', aT ? 'Cliquer pour retirer « À traiter » (le mail sort des demandes)' : 'Remettre à traiter') +
+    b(aT && !cmd ? 'untype:all' : cmd && aT ? 'commande:off' : 'etat:atraiter', '📥 À traiter' + (aT && !cmd ? ' ✓' : ''), aT && !cmd ? 'active' : '', aT && !cmd ? 'Cliquer pour retirer « À traiter » (le mail sort des demandes)' : cmd && aT ? 'Replacer dans les demandes à traiter' : 'Remettre à traiter') +
+    b(cmd && aT ? 'commande:off' : 'commande:on', '📦 Commande' + (cmd && aT ? ' ✓' : ''), cmd && aT ? 'active' : '', cmd && aT ? 'Cliquer pour la sortir des commandes (reste à traiter)' : 'Placer dans les commandes à traiter') +
     b(tr ? 'untype:all' : 'etat:traite', '✅ Traité' + (tr ? ' ✓' : ''), tr ? 'active' : '', tr ? 'Cliquer pour retirer « Traité » (le mail sort des demandes)' : 'Marquer comme traité') +
     b(t.unread ? 'read' : 'unread', t.unread ? '✉️ Marquer comme lu' : '✉️ Marquer comme non lu') + del;
 }
@@ -1692,6 +1696,10 @@ async function dmAction(t, action){
   try{
     if(kind === 'etat' && (val === 'atraiter' || val === 'rouvrir')){ await dmLabels(t, [DM.L.root], DM.STATE_LABELS); }
     else if(kind === 'etat' && val === 'traite'){ await dmLabels(t, [DM.L.root, DM.L.traite], [DM.L.encours, DM.L.sanssuite]); await dmSetSeen(t, true); }
+    else if(kind === 'commande'){
+      if(val === 'on') await dmLabels(t, [DM.L.root, DM.L.commande], [DM.L.prix].concat(DM.STATE_LABELS));
+      else await dmLabels(t, [DM.L.root], [DM.L.commande]);
+    }
     else if(kind === 'untype'){
       // retour à « rien » : la conversation sort des demandes (tous ses libellés de demande retirés)
       await dmLabels(t, [], [DM.L.root, DM.L.prix, DM.L.commande].concat(DM.STATE_LABELS));
@@ -1780,8 +1788,10 @@ async function dmWireMailToolbar(uid){
     const btn = (on, act, label, title) => `<button class="btn ghost ${on ? 'active' : ''}" data-dmmail="${act}" title="${escapeHtml(title)}">${label}${on ? ' ✓' : ''}</button>`;
     const tr = has(DM.L.traite) || has(DM.L.sanssuite);
     const aT = !tr && (has(DM.L.root) || has(DM.L.prix) || has(DM.L.commande));
+    const cmd = !tr && has(DM.L.commande);
     box.innerHTML =
-      btn(aT, aT ? 'untype:all' : 'etat:atraiter', '📥 À traiter', aT ? 'Cliquer pour retirer « À traiter »' : 'Mettre ce mail dans les demandes à traiter') +
+      btn(aT && !cmd, cmd ? 'commande:off' : aT ? 'untype:all' : 'etat:atraiter', '📥 À traiter', cmd ? 'Replacer dans les demandes à traiter' : aT ? 'Cliquer pour retirer « À traiter »' : 'Mettre ce mail dans les demandes à traiter') +
+      btn(cmd, cmd ? 'commande:off' : 'commande:on', '📦 Commande', cmd ? 'Cliquer pour la sortir des commandes (reste à traiter)' : 'Placer dans les commandes à traiter') +
       btn(tr, tr ? 'untype:all' : 'etat:traite', '✅ Traité', tr ? 'Cliquer pour retirer « Traité »' : 'Marquer ce mail comme traité') +
       `<button class="btn ghost" data-dmmail="create:prix" title="Créer un devis depuis ce mail">📝 Créer le devis</button>`;
     box.querySelectorAll('[data-dmmail]').forEach(b => b.addEventListener('click', async () => {
@@ -1830,7 +1840,7 @@ window.addEventListener('message', event => {
   }
   if(!msg.payload.openDemande) return;
   const tid = String(msg.payload.openDemande);
-  const go = () => { const t = dmFind(tid); dmOpenView(t && t.etat === 'traite' ? 'traitees' : 'atraiter'); dmSelId = tid; dmRenderList(); dmRenderDetail(); };
+  const go = () => { const t = dmFind(tid); dmOpenView(t && t.etat === 'traite' ? 'traitees' : t && t.type === 'commande' ? 'commandes' : 'atraiter'); dmSelId = tid; dmRenderList(); dmRenderDetail(); };
   if(dmLoadedAt) go(); else { dmLoad(true).then(go); }
 });
 dmInitSettings();

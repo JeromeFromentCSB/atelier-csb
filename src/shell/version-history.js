@@ -2,6 +2,12 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.76', items: [
+    "Mail : nouveau groupe « 📦 Commandes à traiter » et bouton « 📦 Commande » pour y placer un mail",
+    "Avancement : bouton « Facturer dans Axonaut » sur la ligne de commande, actif après validation de l'expédition",
+    "Avancement : filtres « Commandes finies non facturées » et « Commandes finies facturées »",
+    "Gestion Commande : bouton « Tout déplier / Tout replier » dans l'onglet Commande",
+  ]},
   { v: '0.2.75', items: [
     "Gestion Commande : nouvel onglet « Besoins matière » — stocks d'éléments (rouleaux, sachets), nomenclature par article avec suggestion des références, réservation à la validation en commande, déduction à la validation de la fabrication, alertes de stock limite par mail et dans l'application",
     "Devis : avertissement si le besoin matière n'est pas réalisable (sans rien déduire)",
