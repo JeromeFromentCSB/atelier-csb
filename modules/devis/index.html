@@ -2361,8 +2361,11 @@ async function suiviApi(path, init){
   const res = await fetch((await suiviBaseUrl()) + path, Object.assign({}, init, {
     headers: Object.assign({ 'content-type': 'application/json', 'x-api-key': moduleSettings.suiviKey }, (init && init.headers) || {})
   }));
-  const j = await res.json().catch(() => ({}));
-  if(!res.ok) throw new Error(j.error || ('serveur de suivi : HTTP ' + res.status));
+  const raw = await res.text().catch(() => '');
+  let j = {}; try{ j = JSON.parse(raw); }catch(e){}
+  if(!res.ok) throw new Error(j.error || (/limit/i.test(raw) || res.status === 429
+    ? 'quota Cloudflare du jour dépassé (remise à zéro à 1 h du matin). Décoche « lien en ligne » pour envoyer le devis avec le PDF seul.'
+    : 'serveur de suivi : HTTP ' + res.status + (raw ? ' — ' + raw.slice(0, 150) : '')));
   return j;
 }
 // Empreinte du contenu qui figure sur le PDF : sert à signaler un devis modifié après envoi.
@@ -2561,7 +2564,11 @@ async function sendQuote(){
 }
 
 // ---------- Suivi des ouvertures / acceptation en ligne ----------
-const suiviCache = {}; // token -> { events, accepted, closed, fetchedAt }
+// token -> { events, accepted, closed, fetchedAt }. Gardé sur le poste pour que l'œil de la liste reste affiché
+// sans réinterroger le serveur (quota Cloudflare : 100 000 lectures par jour pour tout le compte).
+const SUIVI_CACHE_KEY = 'csb_suivi_cache', SUIVI_LAST_KEY = 'csb_suivi_last', SUIVI_EVERY = 10 * 60 * 1000;
+const suiviCache = (() => { try{ return JSON.parse(localStorage.getItem(SUIVI_CACHE_KEY)) || {}; }catch(e){ return {}; } })();
+function saveSuiviCache(){ try{ localStorage.setItem(SUIVI_CACHE_KEY, JSON.stringify(suiviCache)); }catch(e){} }
 function suiviOpens(d){
   const c = d.suivi && d.suivi.token && suiviCache[d.suivi.token];
   return c ? c.events.filter(e => e.type === 'open').length : 0;
@@ -2572,7 +2579,8 @@ async function refreshSuivi(d, force){
   if(c && !force && Date.now() - c.fetchedAt < 60000) return c;
   try{
     const j = await suiviApi('/api/devis/' + d.suivi.token + '/events');
-    suiviCache[d.suivi.token] = { events: j.events || [], accepted: j.accepted, closed: j.closed, fetchedAt: Date.now() };
+    suiviCache[d.suivi.token] = { events: (j.events || []).map(e => ({ type: e.type, at: e.at })), accepted: j.accepted, closed: j.closed, fetchedAt: Date.now() };
+    saveSuiviCache();
     if(j.accepted) await applyOnlineAcceptance(d, j.accepted);
     return suiviCache[d.suivi.token];
   }catch(e){
@@ -2665,17 +2673,22 @@ function renderSuivi(){
 }
 // Relève régulière des devis envoyés (ouvertures, acceptations en ligne).
 // Relève des ouvertures (œil de la liste) et des acceptations en ligne. La liste est d'abord rechargée
-// pour connaître aussi les devis envoyés depuis un autre poste ; tous les devis qui ont un lien en ligne
-// sont relevés (un devis accepté ou refusé garde son œil), les plus récents d'abord.
+// pour connaître aussi les devis envoyés depuis un autre poste. Seuls les devis en attente d'une réponse
+// (envoyés, ou nouvelle version à accepter) des 60 derniers jours sont relevés, au plus toutes les
+// 10 minutes ; les autres sont relus quand on les ouvre.
 let pollingSuivi = false, lastPollAt = 0;
 async function pollSuivi(){
   if(pollingSuivi) return;
   pollingSuivi = true;
   try{
     try{ await loadDrafts(); }catch(e){ /* liste inchangée si PocketBase ne répond pas */ }
-    if(suiviConfigured()){
-      const list = drafts.map(x => x.draft).filter(d => d.suivi && d.suivi.token && d.statut !== 'brouillon').slice(0, 60);
-      for(const d of list){ await refreshSuivi(d, true); }
+    let lastSuivi = 0; try{ lastSuivi = Number(localStorage.getItem(SUIVI_LAST_KEY)) || 0; }catch(e){}
+    if(suiviConfigured() && Date.now() - lastSuivi >= SUIVI_EVERY){
+      try{ localStorage.setItem(SUIVI_LAST_KEY, String(Date.now())); }catch(e){}
+      const since = Date.now() - 60 * 86400000;
+      const list = drafts.map(x => x.draft).filter(d => d.suivi && d.suivi.token && (d.statut === 'envoye' || d.attenteRevalidation)
+        && !(d.suivi.uploadedAt && new Date(d.suivi.uploadedAt).getTime() < since)).slice(0, 30);
+      for(const d of list){ if(!(await refreshSuivi(d, true))) break; } // serveur en échec : on n'insiste pas
     }
     await checkInvoicesInList();
     lastPollAt = Date.now();

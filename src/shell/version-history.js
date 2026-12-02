@@ -2,6 +2,10 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.77', items: [
+    "Devis : le suivi des ouvertures et acceptations en ligne est relevé moins souvent (devis en attente de réponse, toutes les 10 minutes) pour ne plus dépasser le quota gratuit Cloudflare (« Échec : serveur de suivi : HTTP 500 »)",
+    "Devis : message d'erreur explicite quand le quota Cloudflare est dépassé (envoyer alors avec le PDF seul)",
+  ]},
   { v: '0.2.76', items: [
     "Mail : nouveau groupe « 📦 Commandes à traiter » et bouton « 📦 Commande » pour y placer un mail",
     "Avancement : bouton « Facturer dans Axonaut » sur la ligne de commande, actif après validation de l'expédition",
