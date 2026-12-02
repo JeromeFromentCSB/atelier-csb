@@ -4,7 +4,7 @@
       { key: 'devis', label: 'Onglet Devis' },
       { key: 'commandes', label: 'Onglet Commande' },
       { key: 'avancement', label: 'Onglet Avancement (suivi des lignes bipées)' },
-      { key: 'achats', label: 'Onglet Achats matières' },
+      { key: 'achats', label: 'Onglet Achats Textiles' },
       { key: 'besoins', label: 'Onglet Besoins matière (stocks, nomenclatures, alertes)' },
       { key: 'factures', label: 'Onglet Factures (liste des factures Axonaut)' },
       { key: 'stats', label: "Onglet Statistiques (chiffre d'affaires)" },

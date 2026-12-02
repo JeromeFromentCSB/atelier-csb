@@ -523,7 +523,7 @@
   <button class="tab-btn" data-tab="devis" id="tabBtnDevis">📑 Devis</button>
   <button class="tab-btn active" data-tab="commande" id="tabBtnCommande">📦 Commande</button>
   <button class="tab-btn" data-tab="avancement" id="tabBtnAvancement">📈 Avancement</button>
-  <button class="tab-btn" data-tab="achats" id="tabBtnAchats">🛒 Achats matières</button>
+  <button class="tab-btn" data-tab="achats" id="tabBtnAchats">🛒 Achats Textiles</button>
   <button class="tab-btn" data-tab="besoins" id="tabBtnBesoins">🧵 Besoins matière<span id="besoinsAlertDot" style="display:none; color:#d33; font-weight:900;"> ⚠</span></button>
   <button class="tab-btn" data-tab="factures" id="tabBtnFactures">💶 Factures</button>
   <!-- Suivi colis masqué pour le moment : retirer style="display:none" pour le réafficher -->
@@ -927,7 +927,7 @@
           <div id="blDemandePrixDocs"></div>
         </div>
         <div class="col-result" id="blResult" style="margin-top:16px;"></div>
-        <div class="col-section-title" style="margin-top:16px; margin-bottom:6px;">🛒 Achats matières <span id="blAchatsStatus" style="font-weight:400; text-transform:none; color:var(--muted); margin-left:6px;"></span></div>
+        <div class="col-section-title" style="margin-top:16px; margin-bottom:6px;">🛒 Achats Textiles <span id="blAchatsStatus" style="font-weight:400; text-transform:none; color:var(--muted); margin-left:6px;"></span></div>
         <div id="blAchatsList" style="display:flex; flex-direction:column; gap:6px;"></div>
         <datalist id="blAchatsFournisseurs"></datalist>
         <div class="col-section-title" style="margin-top:16px; margin-bottom:6px;">💬 Commentaire de la commande <span id="blCommentStatus" style="font-weight:400; text-transform:none; color:var(--muted); margin-left:6px;"></span></div>
@@ -1153,6 +1153,7 @@
         <option value="1">En commande</option>
         <option value="2">Reçu</option>
         <option value="3">Vérifié</option>
+        <option value="partiel">Partiels (commande ou réception)</option>
         <option value="tous">Tous</option>
       </select>
       <input type="text" id="acSearch" placeholder="Rechercher (commande, client, article, réf, fournisseur)…" style="min-width:300px;">
@@ -3222,11 +3223,11 @@ async function generateBonDeFabrication(q, clientAddress, opts = {}){
   page.drawText('Total quantité', { x: right - 194, y: y - 13, size: 9, font: fontBold, color: PDFLib.rgb(1,1,1) });
   page.drawText(totalQty.toFixed(2).replace('.', ','), { x: right - 55, y: y - 13, size: 9, font: fontBold, color: PDFLib.rgb(1,1,1) });
   if(withCodes){
-    // Achats matières : un QR par achat, à biper pour passer à l'état suivant.
+    // Achats Textiles : un QR par achat, à biper pour passer à l'état suivant.
     let achats = [];
     try{
       const rec = await blFetchByContract(q.contract_id);
-      // Seules les lignes cochées dans « Achats matières » ET encore présentes dans le devis ;
+      // Seules les lignes cochées dans « Achats Textiles » ET encore présentes dans le devis ;
       // texte, réf et quantité repris des lignes actuelles du devis.
       achats = achatsOf(rec && rec.lines_state).map(a => {
         const idx = /^l(\d+)$/.exec(a.id || '');
@@ -3239,7 +3240,7 @@ async function generateBonDeFabrication(q, clientAddress, opts = {}){
       y -= 30;
       if(y - 20 - ROW < bottom){ page = pdfDoc.addPage(PAGE_SIZE); y = height - 60; }
       page.drawRectangle({ x: left, y: y - 18, width: right - left, height: 20, color: navy });
-      page.drawText('Achats matières', { x: left + 8, y: y - 13, size: 9, font: fontBold, color: PDFLib.rgb(1,1,1) });
+      page.drawText('Achats Textiles', { x: left + 8, y: y - 13, size: 9, font: fontBold, color: PDFLib.rgb(1,1,1) });
       page.drawText('Biper le code : À commander > En commande > Reçu > Vérifié', { x: right - 285, y: y - 13, size: 8, font, color: PDFLib.rgb(1,1,1) });
       y -= 24;
       achats.forEach((a, k) => {
@@ -3251,7 +3252,7 @@ async function generateBonDeFabrication(q, clientAddress, opts = {}){
         page.drawText(title, { x: tx, y: y - 12, size: 9.5, font: fontBold });
         const sub = [a.ref ? 'Réf : ' + a.ref : '', a.q ? 'Qté : ' + a.q : '', a.f ? 'Fournisseur : ' + a.f : ''].filter(Boolean).join('   ');
         if(sub) page.drawText(pdfSafe(sub), { x: tx, y: y - 25, size: 8.5, font, color: PDFLib.rgb(0.3,0.3,0.3) });
-        page.drawText(ACHAT_ETATS[a.e || 0], { x: right - 90, y: y - 12, size: 9.5, font: fontBold, color: navy });
+        page.drawText(pdfSafe(achatLabel(a)), { x: right - 125, y: y - 12, size: 9.5, font: fontBold, color: navy });
         y -= ROW;
       });
     }
@@ -4978,7 +4979,7 @@ setTimeout(() => { if(window.CSBBesoins && typeof CSBAuth !== 'undefined'){ CSBB
 // où il est reconnu. Les validations sont enregistrées dans le même suivi que les cases à cocher
 // des lignes (bl_axonaut.lines_state) ; l'expédition y est notée sous la clé « _expedie ».
 function scanBaseUrl(){ return getConfig().url.replace(/\/+$/, '') + '/scan.html'; }
-// line : n° de ligne (à partir de 0), 'x' = expédition, 'v' = ouvrir la commande, 'a:<id>' = achat matière
+// line : n° de ligne (à partir de 0), 'x' = expédition, 'v' = ouvrir la commande, 'a:<id>' = achat textile
 function scanUrlFor(contractId, line){
   const base = scanBaseUrl() + '?o=' + encodeURIComponent(String(contractId));
   if(typeof line === 'string' && line.startsWith('a:')) return base + '&a=' + encodeURIComponent(line.slice(2));
@@ -4990,7 +4991,7 @@ function parseScanCode(text){
   return { contractId: decodeURIComponent(m[1]), line: m[2] !== undefined ? parseInt(m[2], 10) : null, exp: !!m[3], open: !!m[4], achat: m[5] || null };
 }
 
-/* ---------- Achats matières ----------
+/* ---------- Achats Textiles ----------
    Liste par commande : désignation, quantité, fournisseur et état (À commander → En commande →
    Reçu → Vérifié). Stockée dans bl_axonaut.lines_state._achats ; chaque achat a son QR code sur le
    bon de fabrication : un bip fait passer à l'état suivant. */
@@ -5003,11 +5004,43 @@ function newAchatId(){ return 'a' + Date.now().toString(36) + Math.random().toSt
 function isoLocalDate(iso){ const d = new Date(iso); if(isNaN(d)) return ''; return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
 function frDate(iso){ const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleDateString('fr-FR'); }
 function achatsOf(state){ return Array.isArray(state && state._achats) ? state._achats : []; }
-// Pastille d'état d'achat matière affichée sur la ligne de la commande (vide si la ligne n'est pas un achat).
+// ---------- Achat / réception partiels ----------
+// a.qc = quantité commandée, a.qr = quantité reçue (utiles tant que l'achat est « En commande » : e = 1).
+// L'état e (0 à 3) reste le même qu'avant, le téléphone et les bons déjà imprimés continuent de marcher.
+function achatQte(v){ const n = parseFloat(String(v == null ? '' : v).replace(/\s/g, '').replace(',', '.')); return isFinite(n) && n > 0 ? n : 0; }
+function achatQtes(a){
+  const tot = achatQte(a.q), e = a.e || 0;
+  if(e === 0) return { tot, qc: 0, qr: 0 };
+  if(e >= 2) return { tot, qc: Math.max(tot, a.qc || 0), qr: Math.max(tot, a.qr || 0) };
+  return { tot, qc: a.qc != null ? a.qc : tot, qr: a.qr || 0 };
+}
+function achatLabel(a){
+  const e = a.e || 0, { tot, qc, qr } = achatQtes(a);
+  if(e === 1 && qr > 0) return `Reçu partiel ${fmtQty(qr)}${tot ? '/' + fmtQty(tot) : ''}`;
+  if(e === 1 && tot && qc < tot) return `Commandé partiel ${fmtQty(qc)}/${fmtQty(tot)}`;
+  return ACHAT_ETATS[e];
+}
+const achatPartiel = a => achatLabel(a) !== ACHAT_ETATS[a.e || 0];
+// Changement d'état choisi à la main : les quantités suivent.
+function achatPatchEtat(a, e){
+  const tot = achatQte(a.q), cur = achatQtes(a);
+  if(e === 0) return { e, qc: 0, qr: 0 };
+  if(e === 1) return { e, qc: cur.qc || tot, qr: tot && cur.qr >= tot ? 0 : cur.qr };
+  return { e, qc: Math.max(tot, cur.qc), qr: Math.max(tot, cur.qr) };
+}
+// Saisie d'une quantité (key = 'qc' ou 'qr') : l'état se déduit des quantités.
+function achatPatchQte(a, key, value){
+  const tot = achatQte(a.q), cur = achatQtes(a), n = achatQte(value);
+  let qc = cur.qc, qr = cur.qr;
+  if(key === 'qc'){ qc = n; qr = Math.min(qr, qc); } else { qr = n; qc = Math.max(qc, qr); }
+  const e = tot && qr >= tot ? ((a.e || 0) === 3 ? 3 : 2) : (qc > 0 ? 1 : 0);
+  return { e, qc, qr };
+}
+// Pastille d'état d'achat textile affichée sur la ligne de la commande (vide si la ligne n'est pas un achat).
 function achatBadgeHtml(a){
   if(!a) return '';
   const e = a.e || 0;
-  return `<span style="display:inline-block; margin-left:6px; padding:1px 8px; border-radius:10px; font-size:.72rem; font-weight:700; color:#fff; background:${ACHAT_COULEURS[e]};" title="Achat matière">🛒 ${escapeHtml(ACHAT_ETATS[e])}${a.f ? ' — ' + escapeHtml(a.f) : ''}</span>`;
+  return `<span style="display:inline-block; margin-left:6px; padding:1px 8px; border-radius:10px; font-size:.72rem; font-weight:700; color:#fff; background:${ACHAT_COULEURS[e]};" title="Achat textile">🛒 ${escapeHtml(achatLabel(a))}${a.f ? ' — ' + escapeHtml(a.f) : ''}</span>`;
 }
 function refreshBlAchatBadges(){
   document.querySelectorAll('#blLinesList .bl-achat-badge').forEach(el => {
@@ -5049,12 +5082,14 @@ function renderBlAchats(){
       <td style="padding:5px 4px; font-size:.75rem; color:var(--muted); white-space:nowrap;">${escapeHtml(l.product_code || '—')}</td>
       <td style="padding:5px 4px; font-size:.8rem;">${escapeHtml(title)} <span style="color:var(--muted);">× ${escapeHtml(String(l.quantity == null ? '' : l.quantity))}${l.unit ? ' ' + escapeHtml(l.unit) : ''}</span></td>
       <td style="padding:5px 4px; width:112px;">${a ? `<select class="achat-etat" style="${inp} font-weight:700; color:#fff; background:${ACHAT_COULEURS[a.e || 0]};">${ACHAT_ETATS.map((n, k) => `<option value="${k}" style="color:#000; background:#fff;" ${k === (a.e || 0) ? 'selected' : ''}>${n}</option>`).join('')}</select>` : ''}</td>
+      <td style="padding:5px 4px; width:62px;">${a ? `<input class="achat-qc" type="number" min="0" step="any" value="${achatQtes(a).qc}" title="Quantité commandée" style="${inp}">` : ''}</td>
+      <td style="padding:5px 4px; width:62px;">${a ? `<input class="achat-qr" type="number" min="0" step="any" value="${achatQtes(a).qr}" title="Quantité reçue" style="${inp}">${achatPartiel(a) ? `<div style="font-size:.68rem; color:#C98A1B; font-weight:700;">${escapeHtml(achatLabel(a))}</div>` : ''}` : ''}</td>
       <td style="padding:5px 4px; width:130px;">${a ? `<input class="achat-f" type="text" list="blAchatsFournisseurs" value="${escapeHtml(a.f || '')}" placeholder="Fournisseur" style="${inp}">` : ''}</td>
       <td style="padding:5px 4px; width:118px;">${a ? `<input class="achat-date" type="date" value="${a.at ? escapeHtml(isoLocalDate(a.at)) : ''}" title="Date du dernier changement d'état (bip ou saisie)" style="${inp}">` : ''}</td>
     </tr>`;
   }).join('');
   list.innerHTML = `<table style="width:100%; border-collapse:collapse; font-family:sans-serif;">
-    <thead><tr style="font-size:.7rem; color:var(--muted); text-align:left;"><th style="padding:3px 4px;">Achat</th><th style="padding:3px 4px;">Réf</th><th style="padding:3px 4px;">Ligne de la commande</th><th style="padding:3px 4px;">État</th><th style="padding:3px 4px;">Fournisseur</th><th style="padding:3px 4px;">Date</th></tr></thead>
+    <thead><tr style="font-size:.7rem; color:var(--muted); text-align:left;"><th style="padding:3px 4px;">Achat</th><th style="padding:3px 4px;">Réf</th><th style="padding:3px 4px;">Ligne de la commande</th><th style="padding:3px 4px;">État</th><th style="padding:3px 4px;">Commandé</th><th style="padding:3px 4px;">Reçu</th><th style="padding:3px 4px;">Fournisseur</th><th style="padding:3px 4px;">Date</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
   refreshBlAchatBadges();
   list.querySelectorAll('tr[data-i]').forEach(row => {
@@ -5072,7 +5107,12 @@ function renderBlAchats(){
     });
     const upd = (patch) => { blAchatsCurrent = blAchatsCurrent.map(a => a.id === id ? Object.assign({}, a, patch) : a); return saveBlAchats(); };
     const et = row.querySelector('.achat-etat');
-    if(et) et.addEventListener('change', e => { upd({ e: parseInt(e.target.value, 10), at: new Date().toISOString(), by: scanUserName() }).then(renderBlAchats); });
+    const cur = () => blAchatsCurrent.find(x => x.id === id);
+    if(et) et.addEventListener('change', e => { upd(Object.assign(achatPatchEtat(cur(), parseInt(e.target.value, 10)), { at: new Date().toISOString(), by: scanUserName() })).then(renderBlAchats); });
+    ['qc', 'qr'].forEach(k => {
+      const el = row.querySelector('.achat-' + k);
+      if(el) el.addEventListener('change', e => { upd(Object.assign(achatPatchQte(cur(), k, e.target.value), { at: new Date().toISOString(), by: scanUserName() })).then(renderBlAchats); });
+    });
     const dt = row.querySelector('.achat-date');
     if(dt) dt.addEventListener('change', e => { upd({ at: e.target.value ? new Date(e.target.value + 'T12:00:00').toISOString() : null }); });
     const fo = row.querySelector('.achat-f');
@@ -6317,7 +6357,7 @@ document.getElementById('avToggleAll').addEventListener('click', () => {
   avRender();
 });
 
-// ---------- Onglet Achats matières ----------
+// ---------- Onglet Achats Textiles ----------
 // Toutes les lignes cochées « Achat » dans les commandes (bl_axonaut.lines_state._achats), avec la
 // commande, le fournisseur et l'état. Un clic sur une ligne ouvre la commande.
 let acRows = [];
@@ -6337,7 +6377,7 @@ async function acOpen(){
         acRows.push({
           contractId: rec.contract_id, numero: rec.numero_commande || (c && c.numeroCommande) || String(rec.contract_id),
           client: c ? (c.clientCompany || c.nomSoc || '') : '', date: c ? (c.startDate || '') : '',
-          ref: a.ref || '', d: a.d || '', q: a.q || '', f: a.f || '', e: a.e || 0, at: a.at || '', ln: parseInt(a.id.slice(1), 10),
+          id: a.id, ref: a.ref || '', d: a.d || '', q: a.q || '', f: a.f || '', e: a.e || 0, qc: a.qc, qr: a.qr, at: a.at || '', ln: parseInt(a.id.slice(1), 10),
         });
       });
     });
@@ -6349,25 +6389,56 @@ async function acOpen(){
 function acRender(){
   const filter = document.getElementById('acFilter').value;
   const q = document.getElementById('acSearch').value.trim().toLowerCase();
-  let rows = acRows.filter(r => filter === 'tous' ? true : filter === 'actifs' ? r.e < 3 : r.e === parseInt(filter, 10));
+  let rows = acRows.filter(r => filter === 'tous' ? true : filter === 'actifs' ? r.e < 3 : filter === 'partiel' ? achatPartiel(r) : r.e === parseInt(filter, 10));
   if(q) rows = rows.filter(r => [r.numero, r.client, r.d, r.ref, r.f].join(' ').toLowerCase().includes(q));
   rows.sort((a, b) => String(a.numero).localeCompare(String(b.numero), 'fr', { numeric:true }) || a.ln - b.ln);
   const cnt = ACHAT_ETATS.map((n, k) => `${acRows.filter(r => r.e === k).length} ${n.toLowerCase()}`).join(' · ');
-  document.getElementById('acInfo').textContent = `${rows.length} achat(s) affiché(s) — total : ${cnt}`;
+  document.getElementById('acInfo').textContent = `${rows.length} achat(s) affiché(s) — total : ${cnt} · ${acRows.filter(achatPartiel).length} partiel(s)`;
   const body = document.getElementById('acBody');
   if(!rows.length){ body.innerHTML = '<div class="hint" style="padding:16px;">Aucun achat pour ce filtre.</div>'; return; }
-  body.innerHTML = `<table class="sc-table"><thead><tr><th>Commande</th><th>Client</th><th>Réf</th><th>Article</th><th>Qté</th><th>Fournisseur</th><th>État</th><th>Date</th></tr></thead><tbody>` +
+  body.innerHTML = `<table class="sc-table"><thead><tr><th>Commande</th><th>Client</th><th>Réf</th><th>Article</th><th>Qté</th><th>Fournisseur</th><th>État</th><th>Commandé</th><th>Reçu</th><th>Date</th></tr></thead><tbody>` +
     rows.map((r, i) => `<tr class="sc-row" data-i="${i}">
       <td style="white-space:nowrap; font-weight:700;">${escapeHtml(r.numero)}</td><td>${escapeHtml(r.client)}</td>
       <td style="color:var(--muted); white-space:nowrap;">${escapeHtml(r.ref)}</td><td>${escapeHtml(r.d)}</td><td style="white-space:nowrap;">${escapeHtml(r.q)}</td>
       <td>${escapeHtml(r.f || '—')}</td>
-      <td><span style="background:${ACHAT_COULEURS[r.e]}; color:#fff; font-weight:700; border-radius:999px; padding:2px 10px; font-size:.75rem; white-space:nowrap;">${ACHAT_ETATS[r.e]}</span></td>
+      <td class="ac-edit"><select class="ac-etat" style="padding:3px 6px; border:none; border-radius:999px; font-weight:700; font-size:.75rem; color:#fff; background:${ACHAT_COULEURS[r.e]};">${ACHAT_ETATS.map((n, k) => `<option value="${k}" style="color:#000; background:#fff;" ${k === r.e ? 'selected' : ''}>${n}</option>`).join('')}</select>${achatPartiel(r) ? `<div style="font-size:.72rem; color:#C98A1B; font-weight:700; white-space:nowrap;">${escapeHtml(achatLabel(r))}</div>` : ''}</td>
+      <td class="ac-edit"><input class="ac-qc" type="number" min="0" step="any" value="${achatQtes(r).qc}" title="Quantité commandée" style="width:70px;"></td>
+      <td class="ac-edit"><input class="ac-qr" type="number" min="0" step="any" value="${achatQtes(r).qr}" title="Quantité reçue" style="width:70px;"></td>
       <td style="white-space:nowrap;">${r.at ? frDate(r.at) : '—'}</td></tr>`).join('') + '</tbody></table>';
-  body.querySelectorAll('tr.sc-row').forEach(tr => tr.addEventListener('click', async () => {
+  body.querySelectorAll('tr.sc-row').forEach(tr => {
+    const r = rows[parseInt(tr.dataset.i, 10)];
+    tr.querySelector('.ac-etat').addEventListener('change', e => acSave(r, achatPatchEtat(r, parseInt(e.target.value, 10))));
+    ['qc', 'qr'].forEach(k => tr.querySelector('.ac-' + k).addEventListener('change', e => acSave(r, achatPatchQte(r, k, e.target.value))));
+  });
+  body.querySelectorAll('tr.sc-row').forEach(tr => tr.addEventListener('click', async e => {
+    if(e.target.closest('.ac-edit')) return; // saisie dans la ligne : on reste sur l'onglet
     const r = rows[parseInt(tr.dataset.i, 10)];
     const c = contracts.find(x => String(x.contractId) === String(r.contractId));
     await jumpToCommande(c ? c.contractId : r.contractId);
   }));
+}
+// Changement d'état ou de quantité depuis l'onglet : la fiche est relue pour ne pas écraser un scan.
+let acSaving = Promise.resolve();
+function acSave(row, patch){
+  const full = Object.assign(patch, { at: new Date().toISOString(), by: scanUserName() });
+  Object.assign(row, full);
+  acSaving = acSaving.then(async () => {
+    const info = document.getElementById('acInfo');
+    try{
+      const rec = await blFetchByContract(row.contractId);
+      if(!rec) throw new Error('fiche commande introuvable');
+      const state = Object.assign({}, rec.lines_state || {});
+      if(!achatsOf(state).some(a => a.id === row.id)) throw new Error('achat retiré de la commande, actualise');
+      state._achats = achatsOf(state).map(a => a.id === row.id ? Object.assign({}, a, full) : a);
+      const saved = await blPatch(rec.id, { lines_state: state });
+      const c = contracts.find(x => String(x.contractId) === String(row.contractId));
+      if(c) c.blState = saved.lines_state || state;
+      acRender();
+    }catch(e){
+      alert("Échec de l'enregistrement de l'achat : " + e.message);
+      await acOpen();
+    }
+  });
 }
 document.getElementById('acFilter').addEventListener('change', acRender);
 document.getElementById('acSearch').addEventListener('input', acRender);
