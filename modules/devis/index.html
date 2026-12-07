@@ -3957,7 +3957,7 @@ async function invoiceFromGestionCommande(p){
   if(current.statut !== 'accepte'){ alert('Ce devis ne peut pas être facturé (état : ' + current.statut + ').'); return; }
   if(!CSBAuth.can('devis', 'facturer')){ alert("Tu n'as pas le droit de facturer."); return; }
   const ok = p.partial ? await openPartialInvoice() : await invoiceInAxonaut();
-  if(ok && p.returnTo) window.parent.postMessage({ type: 'csb:open-module', module: 'axonaut', payload: { invoiced: p.returnTo } }, '*');
+  if(ok && p.returnTo) window.parent.postMessage({ type: 'csb:open-module', module: 'axonaut', payload: { invoiced: p.returnTo, returnTab: p.returnTab } }, '*');
 }
 let pendingAxQuote = null;
 function openAxQuoteById(qid){

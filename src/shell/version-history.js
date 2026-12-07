@@ -2,6 +2,9 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.80', items: [
+    "Avancement : après « Facturer dans Axonaut », retour sur l'onglet Avancement pour facturer les commandes suivantes",
+  ]},
   { v: '0.2.79', items: [
     "Articles : nouvel onglet « Tableau » (tous les articles, vignette, tri, filtres, modification groupée)",
     "Articles : colonne « Utilisé dans » (D devis, C commande, F facture, ou « jamais »)",

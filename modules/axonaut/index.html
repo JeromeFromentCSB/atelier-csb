@@ -6340,7 +6340,7 @@ function avRender(){
   body.querySelectorAll('.av-invoice').forEach(b => b.addEventListener('click', e => {
     e.stopPropagation();
     const c = contracts.find(x => String(x.contractId) === b.dataset.id);
-    if(c && c.moduleRec) openInDevisTab({ recId: c.moduleRec.id, invoice: true, returnTo: c.contractId });
+    if(c && c.moduleRec) openInDevisTab({ recId: c.moduleRec.id, invoice: true, returnTo: c.contractId, returnTab: 'avancement' });
   }));
   body.querySelectorAll('.av-open').forEach(a => a.addEventListener('click', async e => {
     e.preventDefault();
@@ -7492,7 +7492,11 @@ async function handleGestionCommandeRequest(payload){
     return;
   }
   // retour après « Facturer dans Axonaut » lancé depuis la fiche commande
-  if(payload.invoiced){ await refreshAll(); await jumpToCommande(payload.invoiced); return; }
+  // (lancée depuis l'onglet Avancement : on y revient pour facturer les suivantes)
+  if(payload.invoiced){
+    if(payload.returnTab === 'avancement'){ await refreshAll(); activateTab('avancement'); return; }
+    await refreshAll(); await jumpToCommande(payload.invoiced); return;
+  }
   if(payload.contractId){
     await jumpToCommande(isNaN(Number(payload.contractId)) ? payload.contractId : Number(payload.contractId));
     if(payload.scanMsg !== undefined){
