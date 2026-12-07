@@ -1284,10 +1284,12 @@ function previewAttachment(idx){
     }
     if(!a.contentBase64) throw new Error('Contenu de la pièce jointe introuvable.');
     const bytes = b64ToBytes(a.contentBase64);
-    currentPreviewUrl = URL.createObjectURL(new Blob([bytes], { type: a.contentType }));
+    // un PDF annoncé « fichier quelconque » par l'expéditeur est reconnu à son nom
+    const type = /\.pdf$/i.test(a.filename) ? 'application/pdf' : a.contentType;
+    currentPreviewUrl = URL.createObjectURL(new Blob([bytes], { type }));
     zone.querySelector('#attDownload').href = currentPreviewUrl;
     if(a.contentType.startsWith('image/')) bodyEl.innerHTML = `<img src="${currentPreviewUrl}" alt="${escapeHtml(a.filename)}">`;
-    else if(a.contentType === 'application/pdf') bodyEl.innerHTML = `<embed src="${currentPreviewUrl}" type="application/pdf">`;
+    else if(type === 'application/pdf') bodyEl.innerHTML = `<embed src="${currentPreviewUrl}" type="application/pdf">`;
     else if(a.contentType.startsWith('text/')) bodyEl.innerHTML = `<pre>${escapeHtml(new TextDecoder('utf-8').decode(bytes))}</pre>`;
     else bodyEl.innerHTML = `<div class="att-preview-empty"><div style="font-size:2.2rem; margin-bottom:8px;">${attachIcon(a.contentType)}</div>Aperçu non disponible pour ce type de fichier : utilise « Enregistrer ».</div>`;
     zone.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -2019,13 +2021,16 @@ async function ensureAttachment(a){
 (() => {
   const list = document.getElementById('msgList');
   let timer = null;
+  let preloading = false; // un seul préchargement à la fois : un clic n'attend jamais une file de mails survolés
   list.addEventListener('mouseover', e => {
     const row = e.target.closest('.msg-row[data-id]');
     if(!row || dmView) return;
     clearTimeout(timer);
     timer = setTimeout(() => {
       const uid = Number(row.dataset.id);
-      if(uid && window.csbHost && window.csbHost.emailGetMessageLight && !msgCache.has(currentMailbox + '|' + uid)) fastGetMessage(uid, currentMailbox, false).catch(() => {});
+      if(preloading || !uid || !window.csbHost || !window.csbHost.emailGetMessageLight || msgCache.has(currentMailbox + '|' + uid)) return;
+      preloading = true;
+      fastGetMessage(uid, currentMailbox, false).catch(() => {}).finally(() => { preloading = false; });
     }, 150);
   });
   list.addEventListener('mouseleave', () => clearTimeout(timer));

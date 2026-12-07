@@ -73,7 +73,8 @@ function createWindow() {
       nodeIntegration: false,
       nodeIntegrationInSubFrames: true,
       sandbox: true,
-      webviewTag: true
+      webviewTag: true,
+      plugins: true // lecteur PDF intégré : aperçu des PDF (pièces jointes) sans les enregistrer
     }
   });
 
@@ -862,6 +863,44 @@ async function getImapBgClient() {
   client.on('error', () => { if (cachedImapBgClient === client) cachedImapBgClient = null; });
   return client;
 }
+// Troisième connexion, réservée à l'ouverture des mails et des pièces jointes : un clic n'attend plus
+// la fin d'un chargement de liste en cours.
+let cachedImapReadClient = null;
+function dropImapReadClient() {
+  if (cachedImapReadClient) { try { cachedImapReadClient.close(); } catch (e) {} cachedImapReadClient = null; }
+}
+async function getImapReadClient() {
+  if (cachedImapReadClient && cachedImapReadClient.usable) return cachedImapReadClient;
+  const creds = emailReadCreds();
+  if (!creds.email || !creds.appPassword) throw new Error('Email non connecté.');
+  const client = new ImapFlow({ host: creds.host || 'imap.gmail.com', port: creds.port || 993, secure: true, auth: { user: creds.email, pass: creds.appPassword }, logger: false });
+  client.on('close', () => { if (cachedImapReadClient === client) cachedImapReadClient = null; });
+  client.on('error', () => { if (cachedImapReadClient === client) cachedImapReadClient = null; });
+  await client.connect();
+  cachedImapReadClient = client;
+  return client;
+}
+// Lecture dans un dossier. Si la connexion ne répond plus (veille du PC, coupure réseau), elle est
+// abandonnée au bout de `ms` et la lecture est refaite une fois sur une connexion neuve.
+async function withImapRead(mailbox, ms, fn) {
+  for (let attempt = 1; ; attempt++) {
+    let timer;
+    try {
+      const work = (async () => {
+        const client = await getImapReadClient();
+        const lock = await client.getMailboxLock(mailbox || 'INBOX');
+        try { return await fn(client); } finally { lock.release(); }
+      })();
+      return await Promise.race([work, new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('La boîte mail ne répond pas.'), { imapTimeout: true })), ms); })]);
+    } catch (e) {
+      const broken = e.imapTimeout || !cachedImapReadClient || !cachedImapReadClient.usable;
+      if (!broken || attempt >= 2) throw e;
+      dropImapReadClient();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}
 async function getImapClient() {
   const creds = emailReadCreds();
   if (!creds.email || !creds.appPassword) {
@@ -894,6 +933,7 @@ function bodyStructureHasAttachment(struct) {
 ipcMain.handle('csb:email-set-credentials', (_event, { email, appPassword, host, port }) => {
   emailWriteCreds({ email, appPassword, host: host || undefined, port: port || undefined });
   cachedImapClient = null;
+  dropImapReadClient();
   allMailPathCache = null;
   Object.keys(specialMailboxCache).forEach(k => delete specialMailboxCache[k]);
   if (cachedImapBgClient) { try { cachedImapBgClient.logout(); } catch (e) {} cachedImapBgClient = null; }
@@ -929,6 +969,7 @@ ipcMain.handle('csb:email-disconnect', async () => {
   emailWriteCreds({ email: '', appPassword: '' });
   if (cachedImapClient) { try { await cachedImapClient.logout(); } catch (e) {} }
   cachedImapClient = null;
+  dropImapReadClient();
   if (cachedImapBgClient) { try { await cachedImapBgClient.logout(); } catch (e) {} cachedImapBgClient = null; }
   return { ok: true };
 });
@@ -1172,9 +1213,7 @@ function walkStructure(node, out) {
   return out;
 }
 ipcMain.handle('csb:email-get-message-light', async (_event, { uid, mailbox, markSeen }) => {
-  const client = await imapClientFor(mailbox);
-  const lock = await client.getMailboxLock(mailbox || 'INBOX');
-  try {
+  return withImapRead(mailbox, 20000, async (client) => {
     const msg = await client.fetchOne(uid, { bodyStructure: true, headers: true }, { uid: true });
     if (!msg) throw new Error('Message introuvable (a-t-il été déplacé/supprimé depuis la liste ?).');
     const st = walkStructure(msg.bodyStructure, { html: null, text: null, atts: [] });
@@ -1214,20 +1253,14 @@ ipcMain.handle('csb:email-get-message-light', async (_event, { uid, mailbox, mar
       })),
       light: true
     };
-  } finally {
-    lock.release();
-  }
+  });
 });
 ipcMain.handle('csb:email-get-attachment', async (_event, { uid, mailbox, part }) => {
-  const client = await imapClientFor(mailbox);
-  const lock = await client.getMailboxLock(mailbox || 'INBOX');
-  try {
+  return withImapRead(mailbox, 120000, async (client) => {
     const r = await client.download(String(uid), String(part), { uid: true });
     if (!r || !r.content) throw new Error('Pièce jointe introuvable.');
     return (await streamToBuffer(r.content)).toString('base64');
-  } finally {
-    lock.release();
-  }
+  });
 });
 
 // Adresses d'un champ (To, Cc, Reply-To) analysé par mailparser : [{ name, email }]

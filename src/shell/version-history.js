@@ -2,6 +2,13 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.79', items: [
+    "Articles : nouvel onglet « Tableau » (tous les articles, vignette, tri, filtres, modification groupée)",
+    "Articles : colonne « Utilisé dans » (D devis, C commande, F facture, ou « jamais »)",
+    "Articles : colonne « Affectation » (champ personnalisé Axonaut), modifiable en groupe",
+    "Articles : Axonaut ne permettant pas la suppression, l'article est désactivé et préfixé « S- »",
+    "Mail : ouverture des messages plus fiable et plus rapide, aperçu des PDF sans les enregistrer",
+  ]},
   { v: '0.2.78', items: [
     "Achats : commande partielle et réception partielle — quantités « Commandé » et « Reçu » dans la fiche commande et dans l'onglet des achats, avec filtre « Partiels »",
     "Onglet des achats : l'état se change directement dans la liste",

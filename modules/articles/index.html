@@ -54,10 +54,40 @@
   .vig-drop:focus, .vig-drop.over{ border-color:var(--accent); background:#FFF6F2; }
   .vig-drop img{ max-width:100%; max-height:100%; object-fit:contain; }
   .vig-btns{ display:flex; flex-direction:column; gap:8px; align-items:flex-start; }
+  .tabs{ display:flex; gap:4px; padding:8px 14px 0; background:var(--bg); border-bottom:1px solid var(--line); height:42px; }
+  .tabs button{ border-radius:9px 9px 0 0; border-bottom:none; background:#EFE9DD; font-weight:600; }
+  .tabs button.on{ background:#fff; color:var(--accent); }
+  .layout{ height:calc(100vh - 42px); }
+  #tablePanel{ display:none; height:calc(100vh - 42px); flex-direction:column; }
+  #tablePanel.on{ display:flex; }
+  .tbar{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; padding:10px 14px; border-bottom:1px solid var(--line); background:#FAF7F1; }
+  .tbar input[type=text]{ width:240px; } .tbar select{ width:auto; max-width:190px; }
+  .tsel{ display:none; align-items:center; gap:8px; padding:8px 14px; background:#FFF3E0; border-bottom:1px solid var(--line); font-weight:600; }
+  .tsel.on{ display:flex; }
+  .twrap{ flex:1; overflow:auto; }
+  table.tt{ border-collapse:collapse; width:100%; font-size:12.5px; }
+  table.tt th{ position:sticky; top:0; background:#F2ECE2; text-align:left; padding:7px 8px; border-bottom:1px solid var(--line); cursor:pointer; white-space:nowrap; user-select:none; z-index:1; }
+  table.tt td{ padding:5px 8px; border-bottom:1px solid #EFE8DA; white-space:nowrap; max-width:320px; overflow:hidden; text-overflow:ellipsis; }
+  table.tt img.tth{ width:30px; height:30px; object-fit:contain; border-radius:4px; background:#F1ECE4; display:block; }
+  table.tt td.tv{ padding:2px 8px; width:42px; }
+  .ub{ display:inline-block; min-width:20px; text-align:center; font-size:12px; font-weight:800; border-radius:6px; padding:1px 6px; margin-right:3px; }
+  .ub.d{ background:#E3EEFB; color:#2F6DB5; } .ub.c{ background:#FFF1D6; color:#A06A00; } .ub.f{ background:#E3F2E4; color:#2E7D32; }
+  table.tt tr.sel td{ background:#FFF1DE; }
+  table.tt tr.off td{ color:var(--muted); }
+  table.tt td.num, table.tt th.num{ text-align:right; }
+  table.tt a{ color:inherit; text-decoration:underline dotted; cursor:pointer; }
+  .ov{ position:fixed; inset:0; background:rgba(33,28,22,.45); z-index:50; display:flex; align-items:center; justify-content:center; }
+  .ov .box{ background:#fff; border-radius:14px; padding:18px 20px; width:min(560px, 94vw); max-height:90vh; overflow:auto; }
+  .ov h3{ margin:0 0 4px; font-family:var(--font-display); }
+  .bf{ display:grid; grid-template-columns:130px 1fr; gap:8px 10px; align-items:center; margin-top:10px; }
+  .bf .l{ display:flex; gap:6px; align-items:center; font-weight:600; font-size:12.5px; }
+  .bf .l input{ width:auto; }
+  .bf .v{ display:flex; gap:6px; } .bf .v[data-off="1"]{ opacity:.4; pointer-events:none; }
 </style>
 </head>
 <body>
-<div class="layout">
+<div class="tabs"><button id="tabFiches" class="on">🏷️ Fiches</button><button id="tabTable">▦ Tableau</button></div>
+<div class="layout" id="fichesPanel">
   <aside>
     <header>
       <h1>🏷️ Articles</h1>
@@ -80,6 +110,25 @@
     <div id="list"></div>
   </aside>
   <main id="main"><div class="empty">Choisis un article dans la liste.</div></main>
+</div>
+<div id="tablePanel">
+  <div class="tbar">
+    <input type="text" id="tq" placeholder="🔎 Nom, code ou référence interne…" autocomplete="off">
+    <select id="tcat"><option value="">Toutes les catégories</option></select>
+    <select id="ttype"><option value="">Tous les types</option></select>
+    <select id="tstate"><option value="active">Actifs</option><option value="disabled">Désactivés</option><option value="">Tous</option></select>
+    <select id="tuse" title="Utilisation dans les devis, commandes et factures"><option value="">Utilisation : toutes</option><option value="used">Utilisés</option><option value="unused">Jamais utilisés</option></select>
+    <span class="muted" id="tcount" style="flex:1;"></span>
+    <button id="tRefresh" title="Recharger les articles depuis Axonaut">↻ Actualiser</button>
+  </div>
+  <div class="tsel" id="tsel">
+    <span id="tselN"></span>
+    <button id="tEdit" class="primary">✎ Modifier les paramètres…</button>
+    <button id="tDel" style="color:var(--accent);" title="Axonaut ne permet pas de supprimer un article depuis une application : il est désactivé et son nom commence par « S- » pour le retrouver et le supprimer dans Axonaut">🚫 Désactiver (S-)</button>
+    <button id="tClear">Désélectionner</button>
+    <span class="status" id="tst"></span>
+  </div>
+  <div class="twrap"><table class="tt" id="tt"></table></div>
 </div>
 
 <script src="../../src/shared/vendor/pocketbase.umd.js"></script>
@@ -158,6 +207,7 @@ function filtered(){
   }).sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'fr', { sensitivity:'base' }));
 }
 function renderList(){
+  if(tableOn) scheduleTable();
   const list = filtered();
   document.getElementById('count').textContent = `${list.length} article(s)${loading ? ' — chargement…' : ''}`;
   const box = document.getElementById('list');
@@ -237,7 +287,7 @@ function renderForm(p, isNew){
         ${isNew ? '' : `<div class="f wide"><label style="display:flex; gap:8px; align-items:center; font-weight:400;"><input type="checkbox" data-k="disabled" style="width:auto;" ${off ? 'checked' : ''} ${dis}> Article désactivé (n'apparaît plus dans les recherches de produits)</label></div>`}
       </div>
       <div style="margin-top:14px; display:flex; align-items:center;">
-        ${edit ? `<button class="primary" id="save">${isNew ? 'Créer dans Axonaut' : 'Enregistrer dans Axonaut'}</button>${isNew ? '' : '<button id="dupBtn" style="margin-left:8px;" title="Créer une copie de cet article dans Axonaut, puis l\'ouvrir pour la modifier">⧉ Dupliquer</button><button id="delBtn" style="margin-left:8px; color:var(--accent);" title="Supprimer cet article d\'Axonaut">🗑 Supprimer</button>'}` : '<span class="muted">Lecture seule — tu n\'as pas le droit de modifier les articles.</span>'}
+        ${edit ? `<button class="primary" id="save">${isNew ? 'Créer dans Axonaut' : 'Enregistrer dans Axonaut'}</button>${isNew ? '' : '<button id="dupBtn" style="margin-left:8px;" title="Créer une copie de cet article dans Axonaut, puis l\'ouvrir pour la modifier">⧉ Dupliquer</button>' + (off && hasS(p) ? '' : '<button id="delBtn" style="margin-left:8px; color:var(--accent);" title="Axonaut ne permet pas de supprimer un article depuis une application : il est désactivé et son nom commence par « S- » pour le retrouver et le supprimer dans Axonaut">🚫 Désactiver (S-)</button>')}` : '<span class="muted">Lecture seule — tu n\'as pas le droit de modifier les articles.</span>'}
         <span class="status" id="st"></span>
       </div>
     </div>
@@ -395,7 +445,11 @@ function readForm(p, isNew){
   const desc = get('description').value.trim();
   if(isNew ? desc !== '' : desc !== htmlToText(p.description)) body.description = textToHtml(desc);
   const offEl = get('disabled');
-  if(offEl && offEl.checked !== (p.disabled === true || p.disabled === 'true')) body.disabled = offEl.checked ? 'true' : 'false';
+  if(offEl && offEl.checked !== (p.disabled === true || p.disabled === 'true')){
+    body.disabled = offEl.checked ? 'true' : 'false';
+    // réactivé : le préfixe « S- » est retiré (sauf si le nom a été modifié à la main)
+    if(!offEl.checked && !('name' in body) && hasS(p)) body.name = stripS(p.name);
+  }
   if((isNew || 'name' in body) && !body.name) return { error: 'Le nom est obligatoire.' };
   return { body };
 }
@@ -486,40 +540,19 @@ async function duplicate(p){
     if(btn) btn.disabled = false;
   }
 }
-// Supprime l'article d'Axonaut. Si Axonaut refuse (article déjà utilisé dans des devis ou
-// factures, ou suppression non permise), on propose de le désactiver à la place.
+// L'API d'Axonaut ne permet pas de supprimer un article (DELETE refusé, 405) : on le désactive.
+// Pour l'effacer définitivement, il faut passer par Axonaut.
 async function removeProduct(p){
   const st = document.getElementById('st'), btn = document.getElementById('delBtn');
   const label = `« ${p.name || '(sans nom)'} »${p.product_code ? ' (' + p.product_code + ')' : ''}`;
-  if(!confirm(`Supprimer définitivement l'article ${label} d'Axonaut ?\nCette action est irréversible.`)) return;
+  if(!confirm(`Désactiver l'article ${label} ?\n\nIl sera désactivé et son nom deviendra « ${S_PREFIX}${p.name || ''} » : filtre sur « S- » dans Axonaut pour le supprimer (Axonaut ne permet pas de le faire depuis l'application). Réactivé ici, il retrouve son nom.`)) return;
   if(btn) btn.disabled = true;
-  st.className = 'status'; st.textContent = 'Suppression…';
+  st.className = 'status'; st.textContent = 'Désactivation…';
   try{
-    await CSBClients.axonaut('/products/' + p.id, 'DELETE');
-  }catch(e){
-    if(btn) btn.disabled = false;
-    const off = p.disabled === true || p.disabled === 'true';
-    if(off){ st.className = 'status err'; st.textContent = 'Axonaut refuse la suppression : ' + e.message + ' (l\'article est déjà désactivé).'; return; }
-    if(!confirm(`Axonaut refuse de supprimer cet article :\n${e.message}\n\nLe désactiver à la place ? (il n'apparaîtra plus dans les recherches de produits)`)){ st.className = 'status err'; st.textContent = 'Suppression refusée par Axonaut : ' + e.message; return; }
-    try{
-      const saved = await CSBClients.axonaut('/products/' + p.id, 'PATCH', { disabled: 'true' });
-      Object.assign(p, saved && saved.id ? saved : {}); p.disabled = true;
-      notifyProductChanged(p);
-      renderList(); openProduct(p.id);
-      setTimeout(() => { const s2 = document.getElementById('st'); if(s2){ s2.className = 'status ok'; s2.textContent = '✔ Article désactivé'; } }, 50);
-    }catch(e2){ st.className = 'status err'; st.textContent = 'Échec : ' + e2.message; }
-    return;
-  }
-  // Supprimé : on retire l'article de la liste, et sa vignette si aucun autre article n'a ce code
-  products = products.filter(x => String(x.id) !== String(p.id));
-  notifyProductChanged(Object.assign({}, p, { deleted: true, disabled: true }));
-  const code = String(p.product_code || '').trim();
-  if(code && !products.some(x => norm(String(x.product_code || '').trim()) === norm(code)) && window.csbHost && window.csbHost.deleteAxonautImage){
-    try{ await window.csbHost.deleteAxonautImage(code); delete thumbs[code]; }catch(_){}
-  }
-  selectedId = null;
-  renderCategories(); renderList();
-  main.innerHTML = `<div class="card"><span class="status ok" style="margin:0;">✔ Article ${esc(label)} supprimé d'Axonaut.</span></div>`;
+    await axPatch(p, disableBody(p));
+    renderList(); openProduct(p.id);
+    setTimeout(() => { const s2 = document.getElementById('st'); if(s2){ s2.className = 'status ok'; s2.textContent = '✔ Article désactivé et préfixé « S- »'; } }, 50);
+  }catch(e){ if(btn) btn.disabled = false; st.className = 'status err'; st.textContent = 'Échec : ' + e.message; }
 }
 async function save(p){
   const st = document.getElementById('st'), btn = document.getElementById('save');
@@ -594,6 +627,378 @@ document.getElementById('newBtn').addEventListener('click', startNewProduct);
 function applyPerms(){ document.getElementById('newBtn').style.display = canEdit() ? '' : 'none'; }
 applyPerms();
 if(CSBAuth.onChange) CSBAuth.onChange(applyPerms);
+
+// ================== Onglet Tableau : tous les articles, modification et suppression groupées ==================
+let tableOn = false, tSort = { k:'name', dir:1 }, tSel = new Set(), tLast = null, tBusy = false, tRaf = 0;
+const TCOLS = [
+  { k:'product_code', t:'Code' }, { k:'name', t:'Nom' }, { k:'category', t:'Catégorie' }, { k:'type', t:'Type' }, { k:'affect', t:'Affectation' }, { k:'unit', t:'Unité' },
+  { k:'price', t:'Prix HT', num:1 }, { k:'tax_rate', t:'TVA %', num:1 }, { k:'job_costing', t:"Prix d'achat", num:1, cost:1 },
+  { k:'location', t:'Emplacement' }, { k:'internal_id', t:'Réf. interne' }, { k:'disabled', t:'Actif' },
+  { k:'use', t:'Utilisé dans', num:1 }
+];
+
+// ---- Utilisation des articles : devis, commandes, factures ----
+// Devis : fiches du module Devis (collection « devis »). Commandes et factures : index des commandes
+// (collection « commandes_index », lignes et état « facturée »), qui contient aussi les commandes Axonaut.
+// Le rapprochement se fait sur le code article. Les devis et factures Axonaut sont aussi relus (identifiant et code article).
+let usage = null, usageLoading = false;
+const codeKey = s => norm(String(s || '').trim());
+async function loadUsage(force){
+  if(usageLoading || (usage && !force)) return;
+  usageLoading = true;
+  const u = { byCode: {}, byId: {}, devis: 0, cmd: 0, partial: false };
+  const add = (map, key, kind, label) => { if(!key) return; const e = map[key] = map[key] || { d: new Map(), c: new Map(), f: new Map() }; e[kind].set(label, true); };
+  const pb = CSBAuth.getPbUrl().replace(/\/+$/, '') + '/api/collections/';
+  const pages = async (name, query, each) => {
+    for(let page = 1; page <= 40; page++){
+      const res = await CSBAuth.authedFetch(pb + name + '/records?perPage=200&page=' + page + query);
+      if(!res.ok){ if(page === 1) throw new Error(name + ' : HTTP ' + res.status); return; }
+      const j = await res.json(); (j.items || []).forEach(each);
+      if(page >= (j.totalPages || 1)) return;
+    }
+  };
+  try{
+    document.getElementById('tcount').textContent = "Analyse de l'utilisation des articles…";
+    await pages('devis', '&fields=id,numero,statut,data', rec => {
+      const d = rec.data || {}, label = rec.numero || 'brouillon', fact = rec.statut === 'facture' || (d.facturesPartielles || []).length;
+      const seen = new Set();
+      [].concat(d.lines || [], (d.commande && d.commande.lines) || []).forEach(l => {
+        const kc = codeKey(l.productCode), ki = l.productId ? String(l.productId) : '';
+        const k = (kc || ki) + '|' + (l.name || '');
+        if(seen.has(k)) return; seen.add(k);
+        [[u.byCode, kc], [u.byId, ki]].forEach(([m, key]) => {
+          if(!key) return;
+          add(m, key, 'd', label);
+          if(rec.statut === 'accepte' || rec.statut === 'facture') add(m, key, 'c', label);
+          if(fact) add(m, key, 'f', label);
+        });
+      });
+      u.devis++;
+    });
+  }catch(e){ u.partial = true; console.warn('Utilisation (devis) :', e); }
+  try{
+    await pages('commandes_index', '&fields=contract_id,numero_commande,facturee,lignes_json', rec => {
+      let lines = []; try{ lines = JSON.parse(rec.lignes_json || '[]'); }catch(_){}
+      const label = String(rec.numero_commande || rec.contract_id || '').split(' - ')[0];
+      new Set(lines.map(l => codeKey(l.ref)).filter(Boolean)).forEach(kc => { add(u.byCode, kc, 'c', label); if(rec.facturee) add(u.byCode, kc, 'f', label); });
+      u.cmd++;
+    });
+  }catch(e){ u.partial = true; console.warn('Utilisation (commandes) :', e); }
+  // Devis et factures d'Axonaut (leurs lignes sont dans la liste) : rapprochés sur l'identifiant et le code article
+  const axPages = async (path, linesKey, kind, labelOf) => {
+    const seen = new Set();
+    for(let page = 1; page <= 40; page++){
+      document.getElementById('tcount').textContent = `Analyse de l'utilisation des articles… (${kind === 'd' ? 'devis' : 'factures'} Axonaut, page ${page})`;
+      const arr = asArray(await CSBClients.axonaut(`${path}?page=${page}&per_page=100`));
+      const fresh = arr.filter(x => x && !seen.has(x.id));
+      if(!fresh.length) return;
+      fresh.forEach(x => {
+        seen.add(x.id);
+        const label = labelOf(x), once = new Set();
+        (x[linesKey] || []).forEach(l => {
+          const kc = codeKey(l.product_code), ki = l.product_id ? String(l.product_id) : '';
+          if(!kc && !ki) return;
+          const k = ki + '|' + kc; if(once.has(k)) return; once.add(k);
+          if(kc) add(u.byCode, kc, kind, label);
+          if(ki) add(u.byId, ki, kind, label);
+        });
+      });
+      await pause(150);
+    }
+  };
+  try{ await axPages('/quotations', 'quotation_lines', 'd', q => q.number || ('devis ' + q.id)); u.axDevis = true; }
+  catch(e){ u.partial = true; console.warn('Utilisation (devis Axonaut) :', e); }
+  try{ await axPages('/invoices', 'invoice_lines', 'f', i => i.number || ('facture ' + i.id)); u.axFact = true; }
+  catch(e){ u.partial = true; console.warn('Utilisation (factures Axonaut) :', e); }
+  usage = u; usageLoading = false;
+  if(u.partial) tProgress("⚠ Analyse incomplète : certaines données n'ont pas pu être lues, un article « jamais » n'est donc pas certain.", 'err');
+  if(tableOn) renderTable();
+}
+function usageOf(p){
+  if(!usage) return null;
+  const a = usage.byCode[codeKey(p.product_code)], b = usage.byId[String(p.id)];
+  const out = { d: new Map(), c: new Map(), f: new Map() };
+  [a, b].forEach(e => e && ['d', 'c', 'f'].forEach(k => e[k].forEach((_, l) => out[k].set(l, true))));
+  return out;
+}
+const usageTotal = p => { const u = usageOf(p); return u ? u.d.size + u.c.size + u.f.size : -1; };
+const isOff = p => p.disabled === true || p.disabled === 'true';
+// Champ personnalisé « Affectation » d'Axonaut (ex. Prestation)
+const AFFECT = 'Affectation';
+const affectOf = p => String((p.custom_fields && p.custom_fields[AFFECT]) || '').trim();
+// Valeurs possibles : celles définies dans Axonaut (GET /customfields), sinon celles déjà utilisées par les articles
+let affectDefs = null;
+async function loadAffectDefs(){
+  if(affectDefs) return;
+  affectDefs = [];
+  try{
+    const raw = await CSBClients.axonaut('/customfields');
+    const out = [];
+    const take = v => {
+      if(v == null) return;
+      if(typeof v === 'string' || typeof v === 'number'){ String(v).split(/[\n;|]+/).forEach(s => { s = s.trim(); if(s) out.push(s); }); return; }
+      if(Array.isArray(v)){ v.forEach(take); return; }
+      if(typeof v === 'object') take(v.value != null ? v.value : v.label != null ? v.label : v.name);
+    };
+    const walk = (o, depth) => {
+      if(!o || typeof o !== 'object' || depth > 5) return;
+      if(Array.isArray(o)){ o.forEach(x => walk(x, depth + 1)); return; }
+      const nm = String(o.name || o.label || o.title || o.key || '');
+      if(norm(nm) === norm(AFFECT)){
+        ['options', 'values', 'choices', 'list', 'items', 'possible_values', 'select_options', 'data'].forEach(k => { if(k in o) take(o[k]); });
+        return;
+      }
+      Object.keys(o).forEach(k => { if(norm(k) === norm(AFFECT)) take(o[k]); else walk(o[k], depth + 1); });
+    };
+    walk(raw, 0);
+    affectDefs = [...new Set(out)];
+    if(!affectDefs.length) console.info('Axonaut /customfields : aucune valeur trouvée pour « ' + AFFECT + ' »', raw);
+  }catch(e){ console.warn('Axonaut /customfields :', e); }
+}
+const allAffects = () => [...new Set((affectDefs || []).concat(products.map(affectOf).filter(Boolean)))].sort((a, b) => a.localeCompare(b, 'fr', { sensitivity:'base' }));
+const tCols = () => TCOLS.filter(c => !c.cost || canCost());
+function scheduleTable(){ if(tRaf) return; tRaf = requestAnimationFrame(() => { tRaf = 0; if(tableOn) renderTable(); }); }
+function tFiltered(){
+  const q = norm(document.getElementById('tq').value.trim());
+  const cat = document.getElementById('tcat').value, pt = document.getElementById('ttype').value, st = document.getElementById('tstate').value, use = document.getElementById('tuse').value;
+  const col = TCOLS.find(c => c.k === tSort.k) || TCOLS[1];
+  const val = p => col.k === 'affect' ? affectOf(p) : col.k === 'use' ? usageTotal(p) : col.k === 'disabled' ? (isOff(p) ? 1 : 0) : (col.num ? (p[col.k] === '' || p[col.k] == null ? -Infinity : Number(p[col.k])) : String(p[col.k] || ''));
+  return products.filter(p => {
+    const off = isOff(p);
+    if(st === 'active' && off) return false;
+    if(st === 'disabled' && !off) return false;
+    if(cat && (p.category || '').trim() !== cat) return false;
+    if(pt && (p.type || '') !== pt) return false;
+    if(q && !norm([p.name, p.product_code, p.internal_id].join(' ')).includes(q)) return false;
+    if(use && usage){ const n = usageTotal(p); if(use === 'used' ? n < 1 : n > 0) return false; }
+    return true;
+  }).sort((a, b) => {
+    const x = val(a), y = val(b);
+    const r = typeof x === 'number' ? x - y : x.localeCompare(y, 'fr', { sensitivity:'base', numeric:true });
+    return (r || String(a.name || '').localeCompare(String(b.name || ''), 'fr', { sensitivity:'base' })) * tSort.dir;
+  });
+}
+let tShown = [];
+function renderTable(){
+  const cols = tCols(), list = tShown = tFiltered();
+  const ids = new Set(products.map(p => String(p.id)));
+  [...tSel].forEach(id => { if(!ids.has(id)) tSel.delete(id); });
+  const catSel = document.getElementById('tcat'), cur = catSel.value, cats = allCategories();
+  if(catSel.options.length !== cats.length + 1){ catSel.innerHTML = '<option value="">Toutes les catégories</option>' + cats.map(x => `<option value="${esc(x)}">${esc(x)}</option>`).join(''); catSel.value = cats.includes(cur) ? cur : ''; }
+  document.getElementById('tcount').textContent = `${list.length} article(s)${loading ? ' — chargement…' : ''}`;
+  const allOn = list.length && list.every(p => tSel.has(String(p.id)));
+  const fmt = (c, p) => {
+    if(c.k === 'disabled') return isOff(p) ? '—' : '✔';
+    if(c.k === 'use'){
+      const u = usageOf(p);
+      if(!u) return usageLoading ? '…' : '';
+      const b = (cls, letter, nom, m) => m.size ? `<span class="ub ${cls}" title="${esc(nom + ' (' + m.size + ') : ' + [...m.keys()].slice(0, 8).join(', ') + (m.size > 8 ? '…' : ''))}">${letter}</span>` : '';
+      return b('d', 'D', 'Devis', u.d) + b('c', 'C', 'Commande', u.c) + b('f', 'F', 'Facture', u.f) || '<span class="muted">jamais</span>';
+    }
+    if(c.k === 'affect') return esc(affectOf(p));
+    if(c.k === 'name') return `<a data-open="${p.id}" title="Ouvrir la fiche">${esc(p.name || '(sans nom)')}</a>`;
+    const v = p[c.k];
+    if(v === '' || v == null) return '';
+    return c.num && (c.k === 'price' || c.k === 'job_costing') ? eur(v) : esc(v);
+  };
+  document.getElementById('tt').innerHTML = `<thead><tr><th style="width:30px;"><input type="checkbox" id="tAll" ${allOn ? 'checked' : ''} title="Tout sélectionner (liste affichée)"></th><th></th>${cols.map(c => `<th data-sort="${c.k}" class="${c.num ? 'num' : ''}">${c.t}${tSort.k === c.k ? (tSort.dir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('')}</tr></thead><tbody>` +
+    list.map(p => `<tr data-id="${p.id}" class="${tSel.has(String(p.id)) ? 'sel' : ''} ${isOff(p) ? 'off' : ''}"><td><input type="checkbox" class="tck" ${tSel.has(String(p.id)) ? 'checked' : ''}></td><td class="tv"><img class="tth" data-code="${esc(p.product_code || '')}" alt=""></td>${cols.map(c => `<td class="${c.num && c.k !== 'use' ? 'num' : ''}" title="${c.k === 'name' || c.k === 'use' ? '' : esc(c.k === 'affect' ? affectOf(p) : p[c.k])}">${fmt(c, p)}</td>`).join('')}</tr>`).join('') + '</tbody>';
+  updateSel();
+  document.querySelectorAll('#tt img.tth').forEach(im => thumbObserver.observe(im));
+}
+// Vignettes chargées seulement quand la ligne devient visible (le tableau peut compter des centaines de lignes)
+const thumbObserver = new IntersectionObserver(entries => entries.forEach(en => { if(en.isIntersecting){ thumbObserver.unobserve(en.target); loadThumb(en.target); } }), { root: document.querySelector('.twrap'), rootMargin: '200px' });
+function updateSel(){
+  const n = tSel.size, edit = canEdit();
+  document.getElementById('tsel').classList.toggle('on', n > 0 && edit);
+  document.getElementById('tselN').textContent = n + ' article(s) sélectionné(s)';
+}
+const tt = document.getElementById('tt');
+tt.addEventListener('click', e => {
+  const th = e.target.closest('th[data-sort]');
+  if(th){ tSort = { k: th.dataset.sort, dir: tSort.k === th.dataset.sort ? -tSort.dir : 1 }; renderTable(); return; }
+  if(e.target.id === 'tAll'){
+    if(e.target.checked) tShown.forEach(p => tSel.add(String(p.id))); else tShown.forEach(p => tSel.delete(String(p.id)));
+    renderTable(); return;
+  }
+  const a = e.target.closest('a[data-open]');
+  if(a){ showTab('fiches'); selectedId = a.dataset.open; renderList(); openProduct(selectedId); return; }
+  const ck = e.target.closest('.tck');
+  if(ck){
+    const tr = ck.closest('tr'), id = tr.dataset.id, i = tShown.findIndex(p => String(p.id) === id);
+    if(e.shiftKey && tLast != null && i >= 0){ // plage entre la dernière case cochée et celle-ci
+      const [x, y] = [Math.min(tLast, i), Math.max(tLast, i)];
+      for(let k = x; k <= y; k++) ck.checked ? tSel.add(String(tShown[k].id)) : tSel.delete(String(tShown[k].id));
+      renderTable(); return;
+    }
+    ck.checked ? tSel.add(id) : tSel.delete(id);
+    tLast = i; tr.classList.toggle('sel', ck.checked); updateSel();
+    const all = document.getElementById('tAll'); if(all) all.checked = tShown.length > 0 && tShown.every(p => tSel.has(String(p.id)));
+  }
+});
+['tq', 'tcat', 'ttype', 'tstate', 'tuse'].forEach(id => document.getElementById(id).addEventListener(id === 'tq' ? 'input' : 'change', () => { clearTimeout(t); t = setTimeout(renderTable, id === 'tq' ? 200 : 0); }));
+document.getElementById('ttype').innerHTML = '<option value="">Tous les types</option>' + PRODUCT_TYPES.map(x => `<option value="${x.label}">${x.label}</option>`).join('');
+document.getElementById('tRefresh').addEventListener('click', () => { loadProducts(); loadUsage(true); });
+document.getElementById('tClear').addEventListener('click', () => { tSel.clear(); renderTable(); });
+function showTab(name){
+  tableOn = name === 'table';
+  document.getElementById('fichesPanel').style.display = tableOn ? 'none' : '';
+  document.getElementById('tablePanel').classList.toggle('on', tableOn);
+  document.getElementById('tabFiches').classList.toggle('on', !tableOn);
+  document.getElementById('tabTable').classList.toggle('on', tableOn);
+  if(tableOn){ renderTable(); loadUsage(); }
+}
+document.getElementById('tabFiches').addEventListener('click', () => showTab('fiches'));
+document.getElementById('tabTable').addEventListener('click', () => showTab('table'));
+
+// Article « à supprimer » : désactivé et préfixé « S- » dans son nom, pour le retrouver d'un filtre dans Axonaut
+// (l'API ne permet pas de supprimer) ; réactivé, le préfixe est retiré.
+const S_PREFIX = 'S- ';
+const hasS = p => /^S-\s/i.test(String(p.name || ''));
+const stripS = name => String(name || '').replace(/^S-\s+/i, '');
+function disableBody(p){
+  const b = {};
+  if(!isOff(p)) b.disabled = 'true';
+  if(!hasS(p)) b.name = S_PREFIX + String(p.name || '').trim();
+  return b;
+}
+// PATCH d'un article et mise à jour de la copie locale (comme dans save())
+async function axPatch(p, body){
+  const saved = await CSBClients.axonaut('/products/' + p.id, 'PATCH', body);
+  const cf = Object.assign({}, p.custom_fields || {}, body.custom_fields || {});
+  Object.assign(p, saved && saved.id ? saved : body);
+  if(body.custom_fields && !(saved && saved.custom_fields && AFFECT in saved.custom_fields)) p.custom_fields = cf;
+  if(body.product_type && !(saved && saved.type)) p.type = (PRODUCT_TYPES.find(x => x.code === body.product_type) || {}).label;
+  if('disabled' in body) p.disabled = body.disabled === 'true';
+  notifyProductChanged(p);
+}
+// Une requête avec une nouvelle tentative si Axonaut limite le débit
+async function withRetry(fn){
+  try{ return await fn(); }
+  catch(e){ if(!/429|limit|trop de/i.test(e.message)) throw e; await new Promise(r => setTimeout(r, 4000)); return fn(); }
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+function tProgress(txt, cls){ const s = document.getElementById('tst'); s.className = 'status ' + (cls || ''); s.textContent = txt; }
+function setBusy(b){ tBusy = b; ['tEdit', 'tDel', 'tClear'].forEach(id => { document.getElementById(id).disabled = b; }); }
+
+// ---- Modification groupée ----
+function bulkDialog(items){
+  return new Promise(resolve => {
+    const ov = document.createElement('div'); ov.className = 'ov';
+    const cats = allCategories();
+    const f = (k, label, input) => `<div class="l"><input type="checkbox" data-on="${k}">${label}</div><div class="v" data-off="1" data-v="${k}">${input}</div>`;
+    ov.innerHTML = `<div class="box"><h3>Modifier ${items.length} article(s)</h3>
+      <div class="muted">Coche les paramètres à changer : les autres restent tels quels pour chaque article.</div>
+      <div class="bf">
+        ${f('category', 'Catégorie', `<input list="bfCats" data-f="category" placeholder="Choisir ou saisir une catégorie"><datalist id="bfCats">${cats.map(x => `<option value="${esc(x)}">`).join('')}</datalist>`)}
+        ${f('type', 'Type', `<select data-f="type">${PRODUCT_TYPES.map(x => `<option value="${x.code}">${x.label}</option>`).join('')}</select>`)}
+        ${f('affect', 'Affectation', `<input list="bfAff" data-f="affect" placeholder="ex. Prestation (vide = effacer)"><datalist id="bfAff">${allAffects().map(x => `<option value="${esc(x)}">`).join('')}</datalist>`)}
+        ${f('unit', 'Unité', '<input data-f="unit" placeholder="ex. m, pièce, kg">')}
+        ${f('price', 'Prix de vente HT', '<select data-f="price_mode" style="width:150px;"><option value="set">Définir à (€)</option><option value="pct">Ajuster de (%)</option></select><input data-f="price" type="number" step="0.01" placeholder="valeur">')}
+        ${f('tax_rate', 'TVA (%)', '<input data-f="tax_rate" type="number" step="0.1" placeholder="ex. 20">')}
+        ${canCost() ? f('job_costing', "Prix d'achat HT", '<input data-f="job_costing" type="number" step="0.01" placeholder="€">') : ''}
+        ${f('location', 'Emplacement', '<input data-f="location">')}
+        ${f('disabled', 'Statut', '<select data-f="disabled"><option value="false">Actif</option><option value="true">Désactivé</option></select>')}
+      </div>
+      <div class="status err" id="bfErr" style="margin:10px 0 0;"></div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:14px;"><button id="bfNo">Annuler</button><button class="primary" id="bfOk">Appliquer à ${items.length} article(s)</button></div></div>`;
+    document.body.appendChild(ov);
+    const close = v => { ov.remove(); resolve(v); };
+    ov.querySelectorAll('[data-on]').forEach(cb => cb.addEventListener('change', () => { ov.querySelector(`[data-v="${cb.dataset.on}"]`).dataset.off = cb.checked ? '0' : '1'; }));
+    ov.querySelector('#bfNo').addEventListener('click', () => close(null));
+    ov.addEventListener('mousedown', e => { if(e.target === ov) close(null); });
+    ov.querySelector('#bfOk').addEventListener('click', () => {
+      const on = k => ov.querySelector(`[data-on="${k}"]`) && ov.querySelector(`[data-on="${k}"]`).checked;
+      const g = k => ov.querySelector(`[data-f="${k}"]`);
+      const num = k => { const raw = g(k).value.trim().replace(',', '.'); return raw === '' || isNaN(Number(raw)) ? null : Number(raw); };
+      const ch = {};
+      if(on('category')){ const v = g('category').value.trim().replace(/\s+/g, ' '); if(!v){ ov.querySelector('#bfErr').textContent = 'Indique la catégorie.'; return; } ch.category = v; }
+      if(on('type')) ch.product_type = Number(g('type').value);
+      if(on('affect')) ch.affect = g('affect').value.trim();
+      if(on('unit')) ch.unit = g('unit').value.trim();
+      if(on('price')){ const v = num('price'); if(v == null){ ov.querySelector('#bfErr').textContent = 'Prix invalide.'; return; } ch.price = { mode: g('price_mode').value, v }; }
+      if(on('tax_rate')){ const v = num('tax_rate'); if(v == null){ ov.querySelector('#bfErr').textContent = 'TVA invalide.'; return; } ch.tax_rate = v; }
+      if(on('job_costing')){ const v = num('job_costing'); if(v == null){ ov.querySelector('#bfErr').textContent = "Prix d'achat invalide."; return; } ch.job_costing = v; }
+      if(on('location')) ch.location = g('location').value.trim();
+      if(on('disabled')) ch.disabled = g('disabled').value;
+      if(!Object.keys(ch).length){ ov.querySelector('#bfErr').textContent = 'Coche au moins un paramètre à modifier.'; return; }
+      close(ch);
+    });
+  });
+}
+function bodyFor(p, ch){
+  const body = {};
+  const same = (a, b) => String(a == null ? '' : a).trim() === String(b == null ? '' : b).trim();
+  ['category', 'unit', 'location'].forEach(k => { if(k in ch && !same(p[k], ch[k])) body[k] = ch[k]; });
+  if('affect' in ch && ch.affect !== affectOf(p)) body.custom_fields = { [AFFECT]: ch.affect };
+  if('product_type' in ch){ const t = PRODUCT_TYPES.find(x => x.code === ch.product_type); if(!t || t.label !== p.type) body.product_type = ch.product_type; }
+  if('price' in ch){
+    const cur = Number(p.price) || 0;
+    const v = ch.price.mode === 'pct' ? Math.round(cur * (1 + ch.price.v / 100) * 100) / 100 : ch.price.v;
+    if(v !== cur) body.price = v;
+  }
+  ['tax_rate', 'job_costing'].forEach(k => { if(k in ch && Number(p[k]) !== ch[k]) body[k] = ch[k]; });
+  if('disabled' in ch && (ch.disabled === 'true') !== isOff(p)) body.disabled = ch.disabled;
+  if(ch.disabled === 'true' && !hasS(p) && !('name' in ch)) body.name = S_PREFIX + String(p.name || '').trim();
+  if(ch.disabled === 'false' && hasS(p)) body.name = stripS(p.name);
+  return body;
+}
+document.getElementById('tEdit').addEventListener('click', async () => {
+  if(tBusy || !canEdit()) return;
+  const items = products.filter(p => tSel.has(String(p.id)));
+  if(!items.length) return;
+  await loadAffectDefs();
+  const ch = await bulkDialog(items);
+  if(!ch) return;
+  const todo = items.map(p => ({ p, body: bodyFor(p, ch) })).filter(x => Object.keys(x.body).length);
+  if(!todo.length){ tProgress('Rien à changer : les articles ont déjà ces valeurs.'); return; }
+  if(!confirm(`Modifier ${todo.length} article(s) dans Axonaut ?`)) return;
+  setBusy(true);
+  const errors = []; let done = 0;
+  for(const { p, body } of todo){
+    tProgress(`Modification… ${done + errors.length + 1}/${todo.length}`);
+    try{ await withRetry(() => axPatch(p, body)); done++; }
+    catch(e){ errors.push(`${p.name || p.id} : ${e.message}`); }
+    await pause(120);
+  }
+  // Axonaut ne garde pas toujours une catégorie inconnue : on le vérifie sur le premier article modifié
+  let warn = '';
+  if(ch.category && done){
+    const first = todo.find(x => !errors.some(m => m.startsWith((x.p.name || x.p.id) + ' :')));
+    const chk = first && await CSBClients.axonaut('/products/' + first.p.id).catch(() => null);
+    if(chk && String(chk.category || '').trim().localeCompare(ch.category, 'fr', { sensitivity:'base' }) !== 0)
+      warn = ` ⚠ Axonaut n'a pas gardé la catégorie « ${ch.category} » : crée-la d'abord dans Axonaut.`;
+  }
+  setBusy(false); renderCategories(); renderTable();
+  tProgress(`✔ ${done} article(s) modifié(s)${errors.length ? ' — ' + errors.length + ' échec(s)' : ''}.${warn}`, errors.length || warn ? 'err' : 'ok');
+  if(errors.length) alert('Articles non modifiés :\n\n' + errors.slice(0, 15).join('\n') + (errors.length > 15 ? '\n… et ' + (errors.length - 15) + ' autres' : ''));
+});
+
+// ---- Désactivation groupée ----
+// L'API d'Axonaut n'a pas de suppression d'article (DELETE refusé : « Method Not Allowed, Allow: GET, PATCH »).
+// On désactive donc les articles : ils n'apparaissent plus dans les recherches de produits (devis, commandes).
+// Pour les effacer pour de bon, il faut le faire dans Axonaut (le filtre « Désactivés » les retrouve).
+document.getElementById('tDel').addEventListener('click', async () => {
+  if(tBusy || !canEdit()) return;
+  const all = products.filter(p => tSel.has(String(p.id)));
+  const items = all.filter(p => !isOff(p) || !hasS(p));
+  if(!all.length) return;
+  if(!items.length){ tProgress('Ces articles sont déjà désactivés et préfixés « S- ».'); return; }
+  const sample = items.slice(0, 8).map(p => '• ' + (p.name || '(sans nom)') + (p.product_code ? ' (' + p.product_code + ')' : '')).join('\n') + (items.length > 8 ? '\n… et ' + (items.length - 8) + ' autres' : '');
+  const usedN = usage ? items.filter(p => usageTotal(p) > 0).length : 0;
+  if(!confirm(`Désactiver ${items.length} article(s) dans Axonaut ?\n\n${sample}${usedN ? `\n\n⚠ ${usedN} de ces articles sont utilisés dans des devis, commandes ou factures.` : ''}\n\nChaque article sera désactivé et son nom commencera par « S- » (ex. « S- ${items[0].name || 'Article'} »). Tu pourras alors les filtrer sur « S- » dans Axonaut pour les supprimer (Axonaut ne permet pas de le faire depuis l'application). Réactivés ici, ils retrouvent leur nom.`)) return;
+  setBusy(true);
+  const errors = []; let done = 0;
+  for(const p of items){
+    tProgress(`Désactivation… ${done + errors.length + 1}/${items.length}`);
+    try{ await withRetry(() => axPatch(p, disableBody(p))); done++; tSel.delete(String(p.id)); }
+    catch(e){ errors.push(`${p.name || p.id} : ${e.message}`); }
+    await pause(120);
+  }
+  setBusy(false); renderCategories(); renderList(); renderTable();
+  tProgress(`✔ ${done} article(s) désactivé(s) et préfixé(s) « S- »${errors.length ? ' — ' + errors.length + ' échec(s)' : ''}.`, errors.length ? 'err' : 'ok');
+  if(errors.length) alert('Articles non désactivés :\n\n' + errors.slice(0, 10).join('\n'));
+});
 loadProducts();
 </script>
 </body>
