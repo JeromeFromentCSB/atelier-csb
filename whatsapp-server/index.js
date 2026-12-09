@@ -47,7 +47,14 @@ let clientError = null;
 
 const client = new Client({
   authStrategy: new LocalAuth(),
-  puppeteer: { args: ['--no-sandbox'] },
+  puppeteer: { args: ['--no-sandbox'], protocolTimeout: 300000 },
+});
+
+// Une erreur WhatsApp (ex. chargement trop lent) ne doit pas arrêter tout le serveur
+// (photos libres, envois...) : on la note et on réessaie.
+process.on('unhandledRejection', (err) => {
+  clientError = 'Erreur WhatsApp : ' + (err && err.message ? err.message : err);
+  console.error(clientError);
 });
 
 client.on('qr', (qr) => {
@@ -72,7 +79,18 @@ client.on('disconnected', (reason) => {
   clientError = 'Déconnecté de WhatsApp : ' + reason;
   console.warn(clientError);
 });
-client.initialize();
+function startClient(attempt) {
+  client.initialize().catch(async (err) => {
+    clientError = 'Démarrage WhatsApp impossible : ' + (err && err.message ? err.message : err);
+    console.error(clientError);
+    try { await client.destroy(); } catch (e) { /* déjà fermé */ }
+    if (attempt < 5) {
+      console.log(`Nouvel essai dans 20 s (${attempt}/5)...`);
+      setTimeout(() => startClient(attempt + 1), 20000);
+    }
+  });
+}
+startClient(1);
 
 // Numéro saisi côté France (ex. "06 12 34 56 78", "0612345678", "+33612345678") -> numéro
 // international sans le +. Un numéro déjà international (commençant par un indicatif pays
@@ -188,6 +206,128 @@ app.post('/send', async (req, res) => {
   } catch (e) {
     console.error('[send] ✘ échec :', e);
     res.status(500).json({ error: "Échec de l'envoi : " + e.message });
+  }
+});
+
+// ---------- Photos libres (sans commande) : dossiers du réseau ----------
+// La page mobile (photo.html, onglet « Photo libre ») choisit un dossier / sous-dossier et y envoie
+// une photo. Racine : variable CSB_PHOTOS_ROOT, sinon le dossier Photos de l'atelier sur le réseau.
+const PHOTOS_ROOT = path.resolve(process.env.CSB_PHOTOS_ROOT || '\\\\SB-CONFECTION\\Atelier CSB\\Photos');
+// Photos et vidéos acceptées (la 1re expression capture l'extension)
+const MEDIA_RE = /\.(jpe?g|png|heic|heif|webp|gif|mp4|mov|m4v|webm|3gp)$/i;
+const VIDEO_RE = /\.(mp4|mov|m4v|webm|3gp)$/i;
+const cleanName = (s) => String(s || '').replace(/[\\/:*?"<>|\x00-\x1f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '');
+// « a/b/c » -> chemin réel sous la racine (jamais en dehors : « .. » et caractères interdits sont écartés)
+function photosDir(rel) {
+  const parts = String(rel || '').split(/[\\/]+/).map(cleanName).filter(Boolean);
+  if (parts.some((p) => p === '.' || p === '..')) throw new Error('Chemin invalide.');
+  const full = path.resolve(PHOTOS_ROOT, ...parts);
+  if (full !== PHOTOS_ROOT && !full.startsWith(PHOTOS_ROOT + path.sep)) throw new Error('Chemin invalide.');
+  return { full, rel: parts.join('/') };
+}
+app.get('/photos/folders', (req, res) => {
+  try {
+    const { full, rel } = photosDir(req.query.path);
+    if (!fs.existsSync(full)) {
+      if (!rel) fs.mkdirSync(full, { recursive: true });
+      else return res.status(404).json({ error: 'Dossier introuvable.' });
+    }
+    const folders = fs.readdirSync(full, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .map((d) => d.name)
+      .sort((a, b) => a.localeCompare(b, 'fr', { sensitivity: 'base', numeric: true }));
+    const files = fs.readdirSync(full, { withFileTypes: true })
+      .filter((d) => d.isFile() && MEDIA_RE.test(d.name))
+      .map((d) => { let t = 0; try { t = fs.statSync(path.join(full, d.name)).mtimeMs; } catch (e) { /* ignoré */ } return { name: d.name, t }; })
+      .sort((a, b) => b.t - a.t)
+      .map((f) => f.name);
+    // nombre de photos dans chaque sous-dossier (affiché sur la page mobile)
+    const counts = {};
+    folders.forEach((n) => {
+      try { counts[n] = fs.readdirSync(path.join(full, n)).filter((f) => MEDIA_RE.test(f)).length; } catch (e) { counts[n] = 0; }
+    });
+    res.json({ path: rel, folders, files, counts });
+  } catch (e) {
+    res.status(e.message === 'Chemin invalide.' ? 400 : 500).json({ error: e.message.startsWith('Chemin') ? e.message : "Dossier inaccessible : " + e.message });
+  }
+});
+// Affichage d'une photo (clic sur son nom dans la page mobile)
+app.get('/photos/file', (req, res) => {
+  try {
+    const { full } = photosDir(req.query.path);
+    const name = path.basename(String(req.query.name || ''));
+    if (!name || !MEDIA_RE.test(name)) return res.status(400).json({ error: 'Fichier invalide.' });
+    const file = path.join(full, name);
+    if (!fs.existsSync(file)) return res.status(404).json({ error: 'Photo introuvable.' });
+    res.sendFile(file);
+  } catch (e) {
+    res.status(500).json({ error: 'Lecture impossible : ' + e.message });
+  }
+});
+// Suppression d'une photo / vidéo : le fichier est déplacé dans le dossier caché « .corbeille » de la racine
+// (récupérable depuis l'explorateur), il n'est pas effacé définitivement.
+app.post('/photos/delete', (req, res) => {
+  try {
+    const { full, rel } = photosDir((req.body || {}).path);
+    const name = path.basename(String((req.body || {}).name || ''));
+    if (!name || !MEDIA_RE.test(name)) return res.status(400).json({ error: 'Fichier invalide.' });
+    const file = path.join(full, name);
+    if (!fs.existsSync(file)) return res.status(404).json({ error: 'Fichier introuvable.' });
+    const bin = path.join(PHOTOS_ROOT, '.corbeille');
+    fs.mkdirSync(bin, { recursive: true });
+    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+    const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+    const target = path.join(bin, stamp + '__' + (rel ? rel.replace(/\//g, '_') + '__' : '') + name);
+    try { fs.renameSync(file, target); } catch (e) { fs.copyFileSync(file, target); fs.unlinkSync(file); }
+    console.log('[photos] 🗑 ' + (rel || '(racine)') + '/' + name + ' -> .corbeille');
+    res.json({ ok: true });
+  } catch (e) {
+    console.error('[photos] ✘', e);
+    res.status(500).json({ error: 'Suppression impossible : ' + e.message });
+  }
+});
+app.post('/photos/folders', (req, res) => {
+  try {
+    const name = cleanName((req.body || {}).name);
+    if (!name || name === '.' || name === '..') return res.status(400).json({ error: 'Nom de dossier invalide.' });
+    const { full, rel } = photosDir((req.body || {}).path);
+    fs.mkdirSync(path.join(full, name), { recursive: true });
+    res.json({ ok: true, path: rel ? rel + '/' + name : name });
+  } catch (e) {
+    res.status(500).json({ error: 'Création impossible : ' + e.message });
+  }
+});
+// Photo ou vidéo reçue en flux (une vidéo peut peser plusieurs centaines de Mo : pas de chargement en mémoire)
+app.post('/photos/upload', (req, res) => {
+  let tmp = null;
+  const fail = (code, msg, e) => { if (e) console.error('[photos] ✘', e); if (tmp) { fs.unlink(tmp, () => {}); tmp = null; } if (!res.headersSent) res.status(code).json({ error: msg }); };
+  try {
+    const { full, rel } = photosDir(req.query.path);
+    fs.mkdirSync(full, { recursive: true });
+    const m = MEDIA_RE.exec(String(req.query.name || ''));
+    const ext = (m ? m[1] : (/^video\//i.test(req.headers['content-type'] || '') ? 'mp4' : 'jpg')).toLowerCase().replace('jpeg', 'jpg');
+    const kind = VIDEO_RE.test('.' + ext) ? 'Video' : 'Photo';
+    const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
+    const stamp = d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + p2(d.getSeconds());
+    const label = cleanName(req.query.label);
+    const base = kind + '_' + stamp + (label ? '_' + label : '');
+    let file = base + '.' + ext, n = 2;
+    while (fs.existsSync(path.join(full, file))) file = base + '_' + n++ + '.' + ext;
+    tmp = path.join(full, '.' + file + '.part');
+    const out = fs.createWriteStream(tmp);
+    let size = 0;
+    req.on('data', (c) => { size += c.length; });
+    req.on('aborted', () => { out.destroy(); fail(499, 'Envoi interrompu.'); });
+    out.on('error', (e) => fail(500, 'Enregistrement impossible : ' + e.message, e));
+    out.on('finish', () => {
+      if (!size) return fail(400, 'Fichier vide.');
+      try { fs.renameSync(tmp, path.join(full, file)); tmp = null; } catch (e) { return fail(500, 'Enregistrement impossible : ' + e.message, e); }
+      console.log('[photos] ✔ ' + (rel || '(racine)') + '/' + file + ' (' + Math.round(size / 1024) + ' Ko)');
+      res.json({ ok: true, path: rel, file });
+    });
+    req.pipe(out);
+  } catch (e) {
+    fail(500, 'Enregistrement impossible : ' + e.message, e);
   }
 });
 

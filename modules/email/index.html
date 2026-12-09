@@ -1143,12 +1143,13 @@ async function openMessage(id){
       attachListEl.innerHTML = currentAttachments.map((a, i) => `
         <div class="attach-chip" data-idx="${i}">
           <span class="ic">${attachIcon(a.contentType)}</span>
-          <span class="meta"><span class="fn">${escapeHtml(a.filename)}</span><span class="sz">${formatSize(a.size)}</span></span>
+          <span class="meta"><span class="fn">${escapeHtml(a.filename)}</span><span class="sz">${formatSize(a.size)}</span></span>${COPY_BTN}
         </div>
       `).join('');
       attachListEl.querySelectorAll('.attach-chip').forEach(chip => {
         chip.addEventListener('click', () => previewAttachment(parseInt(chip.dataset.idx, 10)));
       });
+      wireCopyBtns(attachListEl);
     }
   }catch(e){
     pane.innerHTML = `<div class="hint" style="color:var(--silk-red); font-family:sans-serif;">Erreur : ${escapeHtml(e.message)}</div>`;
@@ -1262,6 +1263,50 @@ function closePreview(){
 document.getElementById('previewCloseBtn').addEventListener('click', closePreview);
 
 // Aperçu d'une pièce jointe sous le mail ; un second clic sur la même pièce jointe le referme.
+// « 📋 » sur une pièce jointe : la met de côté dans le socle pour la coller ensuite dans un devis
+// (documents Fabrication / Demande de prix → bouton « 📋 Coller » du module Devis).
+const COPY_BTN = '<button type="button" class="btn ghost icon" data-copyatt title="Copier cette pièce jointe (à coller dans un devis : fabrication ou demande de prix)" style="margin-left:6px; padding:2px 6px;">📋</button>';
+async function copyAttachmentToClip(a, b){
+  const old = b.textContent;
+  b.textContent = '…';
+  try{
+    if(!a.contentBase64 && a.part) await ensureAttachment(a);
+    if(!a.contentBase64) throw new Error('contenu introuvable');
+    window.parent.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
+    b.textContent = '✔ Copiée';
+  }catch(err){ b.textContent = '⚠'; alert('Copie impossible : ' + err.message); }
+  setTimeout(() => { b.textContent = old; }, 2500);
+}
+// Ctrl+C quand une pièce jointe est ouverte (aperçu) et qu'aucun texte n'est sélectionné
+document.addEventListener('keydown', e => {
+  if(!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'c') return;
+  const sel = window.getSelection && String(window.getSelection());
+  if(sel) return;
+  const chip = document.querySelector('.attach-chip.selected');
+  const b = document.getElementById('attCopy');
+  if(!chip || !b) return;
+  const a = currentAttachments[parseInt(chip.dataset.idx, 10)];
+  if(a){ e.preventDefault(); copyAttachmentToClip(a, b); }
+});
+function wireCopyBtns(root){
+  root.querySelectorAll('.attach-chip').forEach(chip => {
+    const b = chip.querySelector('[data-copyatt]');
+    if(!b) return;
+    b.addEventListener('click', async e => {
+      e.stopPropagation();
+      const a = currentAttachments[parseInt(chip.dataset.idx, 10)];
+      if(!a) return;
+      b.textContent = '…';
+      try{
+        if(!a.contentBase64 && a.part) await ensureAttachment(a);
+        if(!a.contentBase64) throw new Error('contenu introuvable');
+        window.parent.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
+        b.textContent = '✔'; b.title = 'Copiée : va dans le devis, « 📋 Coller »';
+      }catch(err){ b.textContent = '⚠'; alert('Copie impossible : ' + err.message); }
+      setTimeout(() => { b.textContent = '📋'; }, 2500);
+    });
+  });
+}
 function previewAttachment(idx){
   const a = currentAttachments[idx];
   if(!a) return;
@@ -1272,9 +1317,10 @@ function previewAttachment(idx){
   chip.classList.add('selected');
   const zone = chip.closest('.attach-list').nextElementSibling;
   if(!zone || !zone.classList.contains('att-preview')) return;
-  zone.innerHTML = `<div class="att-preview-head"><span class="fn">${escapeHtml(a.filename)}</span><span style="display:flex; gap:6px;"><a class="btn ghost" id="attDownload" download="${escapeHtml(a.filename)}" style="text-decoration:none;">⭳ Enregistrer</a><button class="btn ghost icon" id="attClose">✕</button></span></div><div class="att-preview-body"></div>`;
+  zone.innerHTML = `<div class="att-preview-head"><span class="fn">${escapeHtml(a.filename)}</span><span style="display:flex; gap:6px;"><button class="btn ghost" id="attCopy" title="Copier cette pièce jointe, puis « 📋 Coller » dans un devis (fabrication / demande de prix)">📋 Copier</button><a class="btn ghost" id="attDownload" download="${escapeHtml(a.filename)}" style="text-decoration:none;">⭳ Enregistrer</a><button class="btn ghost icon" id="attClose">✕</button></span></div><div class="att-preview-body"></div>`;
   const bodyEl = zone.querySelector('.att-preview-body');
   zone.querySelector('#attClose').addEventListener('click', closePreview);
+  zone.querySelector('#attCopy').addEventListener('click', e => copyAttachmentToClip(a, e.currentTarget));
   (async () => {
   try{
     if(!a.contentBase64 && a.part){
@@ -1635,11 +1681,12 @@ async function dmToggleMsg(t, uid, forceOpen){
     currentAttachments = currentAttachments.concat(msg.attachments || []);
     const doc = msg.html || `<pre style="white-space:pre-wrap; font-family:inherit;">${escapeHtml(msg.text || '')}</pre>`;
     box.innerHTML = `<div class="reply-bar"><button class="btn ghost" data-cmp="reply">↩️ Répondre</button><button class="btn ghost" data-cmp="replyAll">↩️ Répondre à tous</button><button class="btn ghost" data-cmp="forward">➡️ Transférer</button></div><iframe class="dm-frame" sandbox="allow-same-origin"></iframe>
-      ${(msg.attachments || []).length ? `<div class="attach-list">${msg.attachments.map((a, i) => `<div class="attach-chip" data-idx="${base + i}"><span class="ic">${attachIcon(a.contentType)}</span><span class="meta"><span class="fn">${escapeHtml(a.filename)}</span><span class="sz">${formatSize(a.size)}</span></span></div>`).join('')}</div><div class="att-preview"></div>` : ''}`;
+      ${(msg.attachments || []).length ? `<div class="attach-list">${msg.attachments.map((a, i) => `<div class="attach-chip" data-idx="${base + i}"><span class="ic">${attachIcon(a.contentType)}</span><span class="meta"><span class="fn">${escapeHtml(a.filename)}</span><span class="sz">${formatSize(a.size)}</span></span>${COPY_BTN}</div>`).join('')}</div><div class="att-preview"></div>` : ''}`;
     const fr = box.querySelector('iframe');
     fr.srcdoc = `<style>html,body{margin:0;padding:6px;font-family:sans-serif;font-size:14px}img{max-width:100%!important;height:auto!important}*{max-width:100%;box-sizing:border-box}</style>${doc}`;
     fr.addEventListener('load', () => { wireMailLinks(fr); try{ fr.style.height = Math.min(1200, fr.contentWindow.document.documentElement.scrollHeight + 16) + 'px'; }catch(e){} });
     box.querySelectorAll('.attach-chip').forEach(chip => chip.addEventListener('click', () => previewAttachment(parseInt(chip.dataset.idx, 10))));
+    wireCopyBtns(box);
     box.querySelectorAll('[data-cmp]').forEach(b => b.addEventListener('click', () => openCompose(b.dataset.cmp, msg)));
   }catch(e){ box.innerHTML = `<div style="color:var(--silk-red);">Message illisible : ${escapeHtml(e.message)}</div>`; }
 }

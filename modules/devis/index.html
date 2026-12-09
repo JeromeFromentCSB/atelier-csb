@@ -1382,6 +1382,7 @@ function renderEditor(){
       <div class="row" id="livraisonFields"></div>
       <div style="margin-top:10px; display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
         <button class="btn small" id="livCopyBtn">Reprendre l'adresse du devis</button>
+        <button class="btn small" id="livPasteBtn" title="Remplit la livraison à partir d'une adresse copiée (une information par ligne)">📋 Coller une adresse</button>
         <select id="livPick" style="border:1px solid var(--line); border-radius:8px; padding:4px 8px; display:none;"></select>
         <span class="hint">Utilisée par Gestion Commande (bon de livraison, étiquettes) une fois le devis validé.</span>
       </div>
@@ -2161,9 +2162,22 @@ async function clipboardFilesAsFiles(){
   }catch(e){}
   return out;
 }
+// Pièces jointes copiées (📋) dans le module Email : récupérées auprès du socle, collées une seule fois.
+function mailClipFiles(){
+  return new Promise(resolve => {
+    const id = 'ac' + Date.now() + Math.random().toString(36).slice(2, 6);
+    const done = files => { window.removeEventListener('message', on); clearTimeout(t); resolve(files); };
+    const on = e => { if(e.data && e.data.type === 'csb:attach-clip-data' && e.data.id === id) done(e.data.files || []); };
+    const t = setTimeout(() => done([]), 800);
+    window.addEventListener('message', on);
+    window.parent.postMessage({ type: 'csb:attach-clip-get', id, take: true }, '*');
+  });
+}
 async function pasteDocument(category){
   docsMsg('Lecture du presse-papier…');
   try{
+    const mailFiles = (await mailClipFiles()).map(dmB64File);
+    if(mailFiles.length){ await uploadDocuments(mailFiles, category); return; }
     const files = await clipboardFilesAsFiles();
     if(files.length){ await uploadDocuments(files, category); return; }
     for(const item of await navigator.clipboard.read()){
@@ -3267,10 +3281,53 @@ const LIV_FIELDS = [
   ['nomSoc', 'Société / nom', ''], ['contact', 'Contact', ''], ['adresse', 'Adresse', 'min-width:100%;'],
   ['cp', 'Code postal', 'max-width:130px;'], ['ville', 'Ville', ''], ['pays', 'Pays', 'max-width:160px;'], ['tel', 'Téléphone', 'max-width:180px;']
 ];
+// Adresse copiée (une information par ligne) : société, [contact], rue(s), code postal + ville, [pays], [téléphone]
+function parseAdresse(text){
+  let lines = String(text || '').split(/\r?\n/).map(s => s.trim().replace(/,$/, '')).filter(Boolean);
+  const out = { nomSoc: '', contact: '', adresse: '', cp: '', ville: '', pays: 'France', tel: '' };
+  lines = lines.filter(l => {
+    if(/^\S+@\S+\.\S+$/.test(l)) return false;
+    const t = l.replace(/^(t[ée]l(éphone)?|portable|mobile|gsm)\b\.?\s*:?\s*/i, '');
+    if(/^\+?[\d\s.\-()]+$/.test(t) && t.replace(/\D/g, '').length >= 9){ if(!out.tel) out.tel = t; return false; }
+    return true;
+  });
+  let i = -1, m = null;
+  for(let k = lines.length - 1; k >= 0 && !m; k--){ m = lines[k].match(/^(?:(.*?)[,\s]+)?(?:[A-Z]{1,2}-)?(\d{5}|\d{4}(?=\s+\D))\s+(\D.*)$/); if(m) i = k; }
+  let head = lines;
+  if(m){
+    out.cp = m[2]; out.ville = m[3].trim();
+    head = lines.slice(0, i).concat(m[1] ? [m[1].trim()] : []);
+    if(lines[i + 1]) out.pays = lines[i + 1];
+  }
+  out.nomSoc = head.shift() || '';
+  const rue = /\d|\b(rue|avenue|av\.|boulevard|bd|chemin|route|impasse|all[ée]e|place|quai|cours|square|lieu[- ]dit|zone|za|zac|zi|parc|b[âa]t|b[âa]timent|r[ée]sidence|hameau|domaine)\b/i;
+  if(head.length > 1 && !rue.test(head[0])) out.contact = head.shift();
+  out.adresse = head.join(', ');
+  return out;
+}
+function pasteLivraison(text){
+  if(!current || isLocked(current)) return;
+  const a = parseAdresse(text);
+  if(!a.nomSoc){ alert("Aucune adresse dans le presse-papiers : copie d'abord l'adresse complète."); return; }
+  current.livraison = Object.assign({}, current.livraison || {}, a);
+  renderLivraison(); changed();
+}
 function renderLivraison(){
   const liv = current.livraison || {};
   document.getElementById('livraisonFields').innerHTML = LIV_FIELDS.map(([k, label, st]) =>
     `<div class="field" style="${st}"><label>${label}</label><input type="text" data-liv="${k}" value="${escapeHtml(liv[k] || '')}"></div>`).join('');
+  // coller une adresse de plusieurs lignes dans n'importe quel champ répartit les informations
+  document.querySelectorAll('[data-liv]').forEach(el => el.addEventListener('paste', e => {
+    const text = e.clipboardData ? e.clipboardData.getData('text') : '';
+    if(text.trim().split(/\r?\n/).filter(l => l.trim()).length < 2) return;
+    e.preventDefault(); pasteLivraison(text);
+  }));
+  document.getElementById('livPasteBtn').onclick = async () => {
+    let text = '';
+    try{ text = await navigator.clipboard.readText(); }
+    catch(e){ alert("Lecture du presse-papiers impossible : clique dans le champ « Société / nom » puis fais Ctrl+V."); return; }
+    pasteLivraison(text);
+  };
   document.querySelectorAll('[data-liv]').forEach(el => el.addEventListener('input', () => {
     current.livraison = current.livraison || {};
     current.livraison[el.dataset.liv] = el.value;

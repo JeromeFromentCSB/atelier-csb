@@ -81,6 +81,34 @@
   #waSendBtn{ background:var(--silk-green); color:#fff; }
   #waCancelBtn{ background:var(--paper-2); color:var(--ink); }
   #waSendBtn:disabled{ opacity:.5; }
+  #tabs{ display:flex; gap:8px; margin-top:10px; }
+  #tabs button{ flex:1; padding:10px 6px; border-radius:10px; border:1px solid rgba(255,255,255,.3); background:transparent; color:#fff; font-size:.9rem; font-weight:600; }
+  #tabs button.active{ background:#fff; color:var(--ink); border-color:#fff; }
+  #crumbs{ display:flex; flex-wrap:wrap; gap:4px 2px; align-items:center; font-size:.92rem; margin-bottom:12px; }
+  #crumbs button{ border:none; background:var(--paper-2); border-radius:8px; padding:7px 10px; font-size:.88rem; font-weight:600; color:var(--ink); }
+  #crumbs .sep{ color:var(--muted); }
+  .folder-row{ display:flex; align-items:center; gap:10px; background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 12px; margin-bottom:8px; font-weight:600; cursor:pointer; }
+  .folder-row .go{ margin-left:auto; color:var(--muted); }
+  .folder-row.up{ background:var(--paper-2); }
+  #newFolderBtn{ width:100%; padding:12px; border-radius:10px; border:1px dashed var(--muted); background:transparent; color:var(--ink); font-size:.92rem; margin:4px 0 14px; }
+  #freeNote{ width:100%; padding:12px 14px; font-size:1rem; border:1px solid var(--line); border-radius:10px; margin-bottom:10px; }
+  .free-actions{ display:flex; gap:10px; }
+  .free-actions button{ flex:1; padding:16px 8px; border-radius:12px; border:none; font-size:1rem; font-weight:700; }
+  #freeShoot{ background:var(--poste-yellow); color:var(--ink); }
+  #freePick{ background:var(--paper-2); color:var(--ink); }
+  .free-actions button:disabled{ opacity:.5; }
+  .files-title{ color:var(--muted); font-size:.78rem; text-transform:uppercase; letter-spacing:.03em; margin:14px 0 6px; }
+  .file-row{ background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:6px; font-size:.88rem; word-break:break-all; cursor:pointer; }
+  #viewOverlay{ display:none; position:fixed; inset:0; background:#000; z-index:80; flex-direction:column; }
+  #viewOverlay.show{ display:flex; }
+  #viewName{ color:#fff; font-size:.8rem; padding:calc(10px + env(safe-area-inset-top)) 12px 8px; word-break:break-all; }
+  #viewImg{ flex:1; min-height:0; width:100%; object-fit:contain; }
+  #viewBar{ display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom)); }
+  #viewBar button{ flex:1; padding:14px 6px; border-radius:10px; border:none; background:#333; color:#fff; font-size:.95rem; font-weight:600; }
+  #freeLog{ margin-top:14px; font-size:.85rem; }
+  #freeLog div{ padding:6px 0; border-bottom:1px solid var(--paper-2); }
+  #freeLog .ok{ color:var(--silk-green); }
+  #freeLog .err{ color:var(--silk-red); }
   #toast{ position:fixed; left:14px; right:14px; bottom:calc(16px + env(safe-area-inset-bottom)); padding:12px 16px; border-radius:10px; font-size:.9rem; text-align:center; color:#fff; opacity:0; transform:translateY(20px); transition:all .25s; pointer-events:none; }
   #toast.show{ opacity:1; transform:translateY(0); }
   #toast.ok{ background:var(--silk-green); }
@@ -89,17 +117,45 @@
 </head>
 <body>
 <header>
-  <h1>📷 Photos par commande</h1>
-  <input type="text" id="search" placeholder="Rechercher un client ou un n° de commande…">
-  <div id="filters">
-    <button data-filter="all">Tous</button>
-    <button data-filter="non_facturees" class="active">Non facturées</button>
-    <button data-filter="facturees">Facturées</button>
+  <h1>📷 Photos</h1>
+  <div id="tabs">
+    <button type="button" data-view="orders" class="active">Par commande</button>
+    <button type="button" data-view="free">Photo libre</button>
+  </div>
+  <div id="ordersHead">
+    <input type="text" id="search" placeholder="Rechercher un client ou un n° de commande…">
+    <div id="filters">
+      <button data-filter="all">Tous</button>
+      <button data-filter="non_facturees" class="active">Non facturées</button>
+      <button data-filter="facturees">Facturées</button>
+    </div>
   </div>
 </header>
 <main>
   <div id="list"><div class="hint">Chargement…</div></div>
+  <div id="freeView" style="display:none;">
+    <div id="crumbs"></div>
+    <div id="folders"><div class="hint">Chargement des dossiers…</div></div>
+    <div id="freeFiles"></div>
+    <button type="button" id="newFolderBtn">＋ Nouveau dossier ici</button>
+    <input type="text" id="freeNote" placeholder="Note dans le nom du fichier (facultatif)" autocapitalize="off">
+    <div class="free-actions">
+      <button type="button" id="freeShoot">📷 Photo</button>
+      <button type="button" id="freeFilm">🎥 Vidéo</button>
+      <button type="button" id="freePick">🖼 Photothèque</button>
+    </div>
+    <div id="freeLog"></div>
+  </div>
 </main>
+<div id="viewOverlay">
+  <div id="viewName"></div>
+  <img id="viewImg" alt="">
+  <video id="viewVid" controls playsinline style="display:none; flex:1; min-height:0; width:100%; background:#000;"></video>
+  <div id="viewBar"><button type="button" id="viewPrev">‹</button><button type="button" id="viewDel" style="background:#8a2f27;">🗑 Supprimer</button><button type="button" id="viewClose">Fermer</button><button type="button" id="viewNext">›</button></div>
+</div>
+<input type="file" id="freeFileCam" accept="image/*" capture="environment" style="display:none;">
+<input type="file" id="freeFileVid" accept="video/*" capture="environment" style="display:none;">
+<input type="file" id="freeFileLib" accept="image/*,video/*" multiple style="display:none;">
 <div id="toast"></div>
 <input type="file" id="fileInput" accept="image/*" capture="environment" style="display:none;">
 
@@ -546,6 +602,138 @@ document.querySelectorAll('#filters button').forEach(btn => {
     render();
   });
 });
+// ---------- Photo libre : dossier / sous-dossier choisi sur le réseau de l'atelier, sans commande ----------
+// Les dossiers et les photos passent par le serveur du PC atelier (whatsapp-server, /photos/...).
+const FREE_PATH_KEY = 'csb_free_path';
+let freePath = [];
+try{ freePath = (JSON.parse(localStorage.getItem(FREE_PATH_KEY)) || []).filter(x => typeof x === 'string' && x); }catch(e){}
+let freeBusy = false, freeFiles = [], freeViewIdx = -1;
+const isFreeVideo = n => /\.(mp4|mov|m4v|webm|3gp)$/i.test(n);
+const freePhotoUrl = name => WHATSAPP_BASE + '/photos/file?' + freeQuery() + '&name=' + encodeURIComponent(name);
+function openFreePhoto(i){
+  if(i < 0 || i >= freeFiles.length) return;
+  freeViewIdx = i;
+  document.getElementById('viewName').textContent = freeFiles[i] + '  (' + (i + 1) + '/' + freeFiles.length + ')';
+  const img = document.getElementById('viewImg'), vid = document.getElementById('viewVid');
+  const url = freePhotoUrl(freeFiles[i]);
+  vid.pause();
+  if(isFreeVideo(freeFiles[i])){ img.style.display = 'none'; img.removeAttribute('src'); vid.style.display = ''; vid.src = url; }
+  else { vid.style.display = 'none'; vid.removeAttribute('src'); vid.load(); img.style.display = ''; img.src = url; }
+  document.getElementById('viewOverlay').classList.add('show');
+}
+function closeFreeView(){
+  const vid = document.getElementById('viewVid');
+  vid.pause(); vid.removeAttribute('src'); vid.load();
+  document.getElementById('viewOverlay').classList.remove('show');
+}
+document.getElementById('viewClose').addEventListener('click', closeFreeView);
+document.getElementById('viewDel').addEventListener('click', async () => {
+  const name = freeFiles[freeViewIdx];
+  if(!name) return;
+  if(!confirm('Supprimer « ' + name + ' » ?\n\nLe fichier est déplacé dans la corbeille du dossier Photos (récupérable sur le PC).')) return;
+  try{
+    await freeApi('/photos/delete', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path: freePath.join('/'), name }) });
+    freeFiles.splice(freeViewIdx, 1);
+    showToast('✔ Supprimé', true);
+    if(freeFiles.length) openFreePhoto(Math.min(freeViewIdx, freeFiles.length - 1)); else closeFreeView();
+    loadFolders();
+  }catch(e){ showToast('✘ ' + e.message, false); }
+});
+document.getElementById('viewPrev').addEventListener('click', () => openFreePhoto(freeViewIdx - 1));
+document.getElementById('viewNext').addEventListener('click', () => openFreePhoto(freeViewIdx + 1));
+const freeApi = (p, opts) => fetch(WHATSAPP_BASE + p, opts).then(async r => {
+  const j = await r.json().catch(() => ({}));
+  if(!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+  return j;
+});
+const freeQuery = () => 'path=' + encodeURIComponent(freePath.join('/'));
+function showView(v){
+  const free = v === 'free';
+  document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('active', b.dataset.view === v));
+  document.getElementById('ordersHead').style.display = free ? 'none' : '';
+  document.getElementById('list').style.display = free ? 'none' : '';
+  document.getElementById('freeView').style.display = free ? '' : 'none';
+  if(free) loadFolders();
+}
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => showView(b.dataset.view)));
+function renderCrumbs(){
+  const parts = [['📁 Photos', 0]].concat(freePath.map((n, i) => [n, i + 1]));
+  document.getElementById('crumbs').innerHTML = parts.map(([n, d], i) =>
+    (i ? '<span class="sep">›</span>' : '') + `<button type="button" data-depth="${d}">${escapeHtml(n)}</button>`).join('');
+  document.querySelectorAll('#crumbs [data-depth]').forEach(b => b.addEventListener('click', () => {
+    freePath = freePath.slice(0, Number(b.dataset.depth)); loadFolders();
+  }));
+}
+async function loadFolders(){
+  renderCrumbs();
+  const box = document.getElementById('folders');
+  box.innerHTML = '<div class="hint">Chargement des dossiers…</div>';
+  try{
+    const j = await freeApi('/photos/folders?' + freeQuery());
+    try{ localStorage.setItem(FREE_PATH_KEY, JSON.stringify(freePath)); }catch(e){}
+    const counts = j.counts || {};
+    box.innerHTML = (freePath.length ? '<div class="folder-row up" data-up="1">⬅ Retour au dossier précédent</div>' : '') +
+      (j.folders.length
+        ? j.folders.map(n => `<div class="folder-row" data-folder="${escapeHtml(n)}">📁 ${escapeHtml(n)}<span class="go">${counts[n] ? counts[n] + ' 🖼 ' : ''}›</span></div>`).join('')
+        : '<div class="hint">Aucun sous-dossier ici.</div>');
+    box.querySelectorAll('[data-folder]').forEach(r => r.addEventListener('click', () => { freePath.push(r.dataset.folder); loadFolders(); }));
+    const up = box.querySelector('[data-up]');
+    if(up) up.addEventListener('click', () => { freePath.pop(); loadFolders(); });
+    freeFiles = j.files || [];
+    const fbox = document.getElementById('freeFiles');
+    fbox.innerHTML = freeFiles.length
+      ? '<div class="files-title">Photos et vidéos de ce dossier (' + freeFiles.length + ')</div>' + freeFiles.map((n, i) => `<div class="file-row" data-file="${i}">${isFreeVideo(n) ? '🎬' : '🖼'} ${escapeHtml(n)}</div>`).join('')
+      : '';
+    fbox.querySelectorAll('[data-file]').forEach(r => r.addEventListener('click', () => openFreePhoto(Number(r.dataset.file))));
+  }catch(e){
+    if(freePath.length && /introuvable/i.test(e.message)){ freePath = []; return loadFolders(); }
+    box.innerHTML = `<div class="hint">Impossible de lire les dossiers : ${escapeHtml(e.message)}<br>Le serveur du PC atelier est-il lancé ?</div>`;
+  }
+}
+document.getElementById('newFolderBtn').addEventListener('click', async () => {
+  const name = (prompt('Nom du nouveau dossier (dans ' + (freePath.join(' › ') || 'Photos') + ') :') || '').trim();
+  if(!name) return;
+  try{
+    await freeApi('/photos/folders', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ path: freePath.join('/'), name }) });
+    freePath.push(name.replace(/[\\/:*?"<>|]/g, ' ').trim());
+    loadFolders();
+  }catch(e){ showToast('✘ ' + e.message, false); }
+});
+function freeLog(cls, txt){
+  const d = document.createElement('div'); d.className = cls; d.textContent = txt;
+  const box = document.getElementById('freeLog'); box.insertBefore(d, box.firstChild);
+}
+async function freeUpload(files){
+  if(!files.length || freeBusy) return;
+  freeBusy = true;
+  const shoot = document.getElementById('freeShoot'), pick = document.getElementById('freePick'), film = document.getElementById('freeFilm');
+  shoot.disabled = pick.disabled = film.disabled = true;
+  const where = freePath.join(' › ') || 'Photos';
+  const label = document.getElementById('freeNote').value.trim();
+  let n = 0;
+  for(const f of files){
+    shoot.textContent = 'Envoi ' + (n + 1) + '/' + files.length + '…';
+    try{
+      const j = await freeApi('/photos/upload?' + freeQuery() + '&name=' + encodeURIComponent(f.name || 'photo.jpg') + (label ? '&label=' + encodeURIComponent(label) : ''),
+        { method:'POST', headers:{'Content-Type': f.type || 'application/octet-stream'}, body: f });
+      n++; freeLog('ok', '✔ ' + j.file + ' → ' + where);
+    }catch(e){ freeLog('err', '✘ ' + (f.name || 'photo') + ' : ' + e.message); }
+  }
+  shoot.textContent = '📷 Photo';
+  shoot.disabled = pick.disabled = film.disabled = false;
+  freeBusy = false;
+  showToast(n === files.length ? '✔ ' + n + ' fichier(s) enregistré(s)' : '✘ ' + (files.length - n) + ' échec(s)', n === files.length);
+  loadFolders();
+}
+const freeCam = document.getElementById('freeFileCam'), freeLib = document.getElementById('freeFileLib');
+document.getElementById('freeShoot').addEventListener('click', () => { freeCam.value = ''; freeCam.click(); });
+document.getElementById('freePick').addEventListener('click', () => { freeLib.value = ''; freeLib.click(); });
+const freeVid = document.getElementById('freeFileVid');
+document.getElementById('freeFilm').addEventListener('click', () => { freeVid.value = ''; freeVid.click(); });
+freeVid.addEventListener('change', () => freeUpload(Array.from(freeVid.files || [])));
+freeCam.addEventListener('change', () => freeUpload(Array.from(freeCam.files || [])));
+freeLib.addEventListener('change', () => freeUpload(Array.from(freeLib.files || [])));
+
 loadList();
 </script>
 </body>

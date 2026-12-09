@@ -1158,6 +1158,7 @@
       </select>
       <input type="text" id="acSearch" placeholder="Rechercher (commande, client, article, réf, fournisseur)…" style="min-width:300px;">
       <span style="flex:1;"></span>
+      <button class="btn ghost" id="acPdfBtn" title="PDF des achats affichés, regroupés par fournisseur, avec le détail des lignes du devis (tailles, quantités)">📄 PDF par fournisseur</button>
       <button class="btn primary" id="acRefreshBtn">↻ Actualiser</button>
     </div>
     <div id="acInfo" style="font-family:sans-serif; font-size:.78rem; color:var(--muted); margin-bottom:8px;"></div>
@@ -6361,6 +6362,28 @@ document.getElementById('avToggleAll').addEventListener('click', () => {
 // Toutes les lignes cochées « Achat » dans les commandes (bl_axonaut.lines_state._achats), avec la
 // commande, le fournisseur et l'état. Un clic sur une ligne ouvre la commande.
 let acRows = [];
+// Lignes du devis de chaque commande (chargées en arrière-plan), affichées sous chaque achat.
+const acLines = new Map();
+function acDetailRow(r, i){
+  const ls = acLines.get(String(r.contractId));
+  if(!ls) return `<tr class="ac-det" data-i="${i}"><td></td><td colspan="9" style="color:var(--muted); font-size:.75rem;">Chargement de la ligne du devis…</td></tr>`;
+  const l = ls[r.ln];
+  if(!l) return '';
+  const det = stripHtmlToText(l.details || '').split('\n').filter(Boolean);
+  const qn = l.quantity != null ? String(l.quantity).replace('.', ',') + (l.unit ? ' ' + l.unit : '') : '';
+  return `<tr class="ac-det" data-i="${i}"><td></td><td colspan="9" style="font-size:.78rem; color:var(--muted); padding-bottom:8px; cursor:pointer;">
+    <div><b style="color:var(--ink);">${escapeHtml(stripHtmlToText(l.title || l.product_name || ''))}</b>${qn ? ' — ' + escapeHtml(qn) : ''}${l.product_code ? ' · Réf ' + escapeHtml(l.product_code) : ''}</div>
+    ${det.map(d => `<div>${escapeHtml(d)}</div>`).join('')}</td></tr>`;
+}
+async function acLoadLines(){
+  const ids = [...new Set(acRows.map(r => String(r.contractId)))].filter(id => !acLines.has(id));
+  if(!ids.length) return;
+  await Promise.all(ids.map(async id => {
+    const c = contracts.find(x => String(x.contractId) === id);
+    try{ acLines.set(id, c ? await scanOrderLines(c, true) : []); }catch(e){ acLines.set(id, []); }
+  }));
+  acRender();
+}
 async function acOpen(){
   const body = document.getElementById('acBody');
   if(!acRows.length) body.innerHTML = '<div class="hint" style="padding:16px;">Chargement…</div>';
@@ -6381,7 +6404,9 @@ async function acOpen(){
         });
       });
     });
+    acLines.clear();
     acRender();
+    acLoadLines();
   }catch(e){
     body.innerHTML = `<div class="hint" style="padding:16px; color:var(--silk-red);">Erreur : ${escapeHtml(e.message)}</div>`;
   }
@@ -6404,13 +6429,13 @@ function acRender(){
       <td class="ac-edit"><select class="ac-etat" style="padding:3px 6px; border:none; border-radius:999px; font-weight:700; font-size:.75rem; color:#fff; background:${ACHAT_COULEURS[r.e]};">${ACHAT_ETATS.map((n, k) => `<option value="${k}" style="color:#000; background:#fff;" ${k === r.e ? 'selected' : ''}>${n}</option>`).join('')}</select>${achatPartiel(r) ? `<div style="font-size:.72rem; color:#C98A1B; font-weight:700; white-space:nowrap;">${escapeHtml(achatLabel(r))}</div>` : ''}</td>
       <td class="ac-edit"><input class="ac-qc" type="number" min="0" step="any" value="${achatQtes(r).qc}" title="Quantité commandée" style="width:70px;"></td>
       <td class="ac-edit"><input class="ac-qr" type="number" min="0" step="any" value="${achatQtes(r).qr}" title="Quantité reçue" style="width:70px;"></td>
-      <td style="white-space:nowrap;">${r.at ? frDate(r.at) : '—'}</td></tr>`).join('') + '</tbody></table>';
+      <td style="white-space:nowrap;">${r.at ? frDate(r.at) : '—'}</td></tr>` + acDetailRow(r, i)).join('') + '</tbody></table>';
   body.querySelectorAll('tr.sc-row').forEach(tr => {
     const r = rows[parseInt(tr.dataset.i, 10)];
     tr.querySelector('.ac-etat').addEventListener('change', e => acSave(r, achatPatchEtat(r, parseInt(e.target.value, 10))));
     ['qc', 'qr'].forEach(k => tr.querySelector('.ac-' + k).addEventListener('change', e => acSave(r, achatPatchQte(r, k, e.target.value))));
   });
-  body.querySelectorAll('tr.sc-row').forEach(tr => tr.addEventListener('click', async e => {
+  body.querySelectorAll('tr.sc-row, tr.ac-det').forEach(tr => tr.addEventListener('click', async e => {
     if(e.target.closest('.ac-edit')) return; // saisie dans la ligne : on reste sur l'onglet
     const r = rows[parseInt(tr.dataset.i, 10)];
     const c = contracts.find(x => String(x.contractId) === String(r.contractId));
@@ -6443,6 +6468,108 @@ function acSave(row, patch){
 document.getElementById('acFilter').addEventListener('change', acRender);
 document.getElementById('acSearch').addEventListener('input', acRender);
 document.getElementById('acRefreshBtn').addEventListener('click', withRefreshFeedback('acRefreshBtn', acOpen));
+
+// PDF des achats affichés (filtre + recherche de l'onglet), regroupés par fournisseur. Chaque achat
+// reprend la ligne du devis : titre, réf et détail (tailles / quantités) + quantité totale.
+async function acPdf(){
+  const btn = document.getElementById('acPdfBtn'), label = btn.textContent;
+  const filter = document.getElementById('acFilter').value;
+  const q = document.getElementById('acSearch').value.trim().toLowerCase();
+  let rows = acRows.filter(r => filter === 'tous' ? true : filter === 'actifs' ? r.e < 3 : filter === 'partiel' ? achatPartiel(r) : r.e === parseInt(filter, 10));
+  if(q) rows = rows.filter(r => [r.numero, r.client, r.d, r.ref, r.f].join(' ').toLowerCase().includes(q));
+  if(!rows.length){ alert('Aucun achat à imprimer pour ce filtre.'); return; }
+  btn.disabled = true;
+  try{
+    // Lignes du devis de chaque commande (une lecture par commande)
+    const ids = [...new Set(rows.map(r => String(r.contractId)))];
+    const linesBy = new Map();
+    for(let k = 0; k < ids.length; k++){
+      btn.textContent = `Lecture des devis… ${k + 1}/${ids.length}`;
+      const c = contracts.find(x => String(x.contractId) === ids[k]);
+      try{ linesBy.set(ids[k], c ? await scanOrderLines(c, true) : []); }catch(e){ linesBy.set(ids[k], []); }
+    }
+    btn.textContent = 'Création du PDF…';
+    const groups = new Map();
+    rows.forEach(r => { const f = (r.f || '').trim() || 'Sans fournisseur'; if(!groups.has(f)) groups.set(f, []); groups.get(f).push(r); });
+    const names = [...groups.keys()].sort((a, b) => a === 'Sans fournisseur' ? 1 : b === 'Sans fournisseur' ? -1 : a.localeCompare(b, 'fr'));
+
+    const pdfDoc = await PDFLib.PDFDocument.create();
+    const font = await pdfDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+    const bold = await pdfDoc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    const safe = t => String(t || '').replace(/[^\u0009\u000A -ÿ€’‘“”–—…œŒ]/g, '?').trim();
+    const navy = PDFLib.rgb(0.11, 0.22, 0.38), grey = PDFLib.rgb(0.3, 0.3, 0.3), light = PDFLib.rgb(0.94, 0.94, 0.94);
+    const PAGE = [595.28, 841.89], left = 40, right = PAGE[0] - 40, bottom = 50, top = PAGE[1] - 40;
+    const wrap = (text, f, size, maxW) => {
+      const out = []; let cur = '';
+      String(text).split(/\s+/).filter(Boolean).forEach(w => {
+        const t = cur ? cur + ' ' + w : w;
+        if(f.widthOfTextAtSize(t, size) > maxW && cur){ out.push(cur); cur = w; } else cur = t;
+      });
+      if(cur) out.push(cur);
+      return out.length ? out : [''];
+    };
+    let page = pdfDoc.addPage(PAGE), y = top;
+    const title = (txt, sub) => {
+      page.drawText('Achats textiles', { x: left, y: y - 14, size: 16, font: bold, color: navy });
+      page.drawText(`${txt}`, { x: right - bold.widthOfTextAtSize(txt, 9), y: y - 12, size: 9, font: bold });
+      y -= 34;
+    };
+    const dateTxt = 'Le ' + new Date().toLocaleDateString('fr-FR');
+    title(dateTxt);
+    const ensure = h => { if(y - h < bottom){ page = pdfDoc.addPage(PAGE); y = top; } };
+    const qtyW = 95, textW = (right - left) - qtyW - 16;
+    names.forEach(name => {
+      const items = groups.get(name).sort((a, b) => String(a.client || '').localeCompare(String(b.client || ''), 'fr') || String(a.numero).localeCompare(String(b.numero), 'fr', { numeric: true }) || a.ln - b.ln);
+      let lastClient = null;
+      ensure(60);
+      page.drawRectangle({ x: left, y: y - 20, width: right - left, height: 22, color: navy });
+      page.drawText(safe(name), { x: left + 8, y: y - 14, size: 11, font: bold, color: PDFLib.rgb(1, 1, 1) });
+      const cnt = `${items.length} ligne(s)`;
+      page.drawText(cnt, { x: right - 8 - font.widthOfTextAtSize(cnt, 9), y: y - 14, size: 9, font, color: PDFLib.rgb(1, 1, 1) });
+      y -= 28;
+      items.forEach((r, idx) => {
+        const l = (linesBy.get(String(r.contractId)) || [])[r.ln] || null;
+        const tit = wrap(safe(stripHtmlToText((l && (l.title || l.product_name)) || r.d)), bold, 9.5, textW);
+        const ref = (l && l.product_code) || r.ref;
+        const head = safe(`Commande ${r.numero}`);
+        if(r.client !== lastClient){
+          lastClient = r.client;
+          ensure(18 + 40);
+          page.drawRectangle({ x: left, y: y - 16, width: right - left, height: 17, color: PDFLib.rgb(0.86, 0.9, 0.95) });
+          page.drawText(safe(r.client || 'Sans client'), { x: left + 8, y: y - 12, size: 10, font: bold, color: navy });
+          y -= 20;
+        }
+        const det = l ? stripHtmlToText(l.details || '').split('\n').filter(Boolean).flatMap(d => wrap(safe(d), font, 8.5, textW)) : [];
+        const qtxt = safe(achatLabel(r) + (r.q ? ' · ' + r.q : ''));
+        const h = 8 + 11 + tit.length * 12 + (ref ? 11 : 0) + det.length * 11;
+        ensure(h);
+        if(idx % 2 === 1) page.drawRectangle({ x: left, y: y - h + 4, width: right - left, height: h, color: light });
+        let ly = y;
+        page.drawText(head, { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11;
+        tit.forEach(t => { page.drawText(t, { x: left + 8, y: ly - 10, size: 9.5, font: bold }); ly -= 12; });
+        if(ref){ page.drawText(safe('Réf : ' + ref), { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11; }
+        det.forEach(d => { page.drawText(d, { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11; });
+        // Quantité du devis, à droite
+        const qn = l && l.quantity != null ? String(l.quantity).replace('.', ',') + (l.unit ? ' ' + l.unit : '') : safe(r.q);
+        page.drawText(safe(qn), { x: right - 8 - bold.widthOfTextAtSize(safe(qn), 10), y: y - 20, size: 10, font: bold });
+        const st = wrap(qtxt, font, 8, qtyW);
+        st.slice(0, 3).forEach((s, k) => page.drawText(s, { x: right - 8 - font.widthOfTextAtSize(s, 8), y: y - 32 - k * 10, size: 8, font, color: grey }));
+        y -= h;
+      });
+      y -= 14;
+    });
+    const bytes = await pdfDoc.save();
+    const blob = new Blob([bytes], { type: 'application/pdf' });
+    const url = URL.createObjectURL(blob);
+    window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }catch(e){
+    alert('Échec du PDF : ' + e.message);
+  }finally{
+    btn.disabled = false; btn.textContent = label;
+  }
+}
+document.getElementById('acPdfBtn').addEventListener('click', acPdf);
 
 // ---------- Onglet Suivi colis (Colissimo) ----------
 // Les colis = n° de suivi des étiquettes faites depuis l'appli (envois des commandes), plus les

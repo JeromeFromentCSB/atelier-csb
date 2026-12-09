@@ -1002,6 +1002,22 @@
     if (alreadyLoaded) forward(); else frame.addEventListener('load', forward, { once: true });
   });
 
+  // ================== Pièces jointes copiées depuis un mail ==================
+  // Le module Email met de côté les pièces jointes copiées (📋) ; le module Devis les récupère avec
+  // « 📋 Coller » (documents Fabrication / Demande de prix). Valables 15 min, une seule collée.
+  let attachClip = null;
+  window.addEventListener('message', (event) => {
+    const msg = event.data;
+    if (!msg) return;
+    if (msg.type === 'csb:attach-clip' && Array.isArray(msg.files)) attachClip = { at: Date.now(), files: msg.files };
+    else if (msg.type === 'csb:attach-clip-get') {
+      const fresh = attachClip && Date.now() - attachClip.at < 15 * 60 * 1000;
+      const files = fresh ? attachClip.files : [];
+      if (msg.take) attachClip = null;
+      if (event.source) event.source.postMessage({ type: 'csb:attach-clip-data', id: msg.id, files }, '*');
+    }
+  });
+
   // ================== Relais vectorisation (VTracer, moteur Node côté principal) ==================
   // Le module Vectorisation tourne dans un iframe sandboxé sans accès à Node ; le moteur VTracer,
   // lui, ne peut tourner que côté processus principal. Le socle sert donc de pont via postMessage.

@@ -2,6 +2,14 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.81', items: [
+    "Mail : bouton « 📋 Copier » sur une pièce jointe, puis « 📋 Coller » dans un devis (documents Fabrication / Demande de prix)",
+    "Achats Textiles : ligne du devis (tailles, quantités) sous chaque achat, et PDF des achats par fournisseur puis par client",
+    "Nouveau client : choix Particulier / Société (SIRET et TVA désactivés pour un particulier), type Client par défaut, plusieurs contacts",
+    "Devis : « 📋 Coller une adresse » pour l'adresse de livraison",
+    "Articles : champ « Affectation » dans la fiche article",
+    "Photos (iPhone) : onglet « Photo libre » avec dossiers, affichage, vidéos et suppression avec confirmation",
+  ]},
   { v: '0.2.80', items: [
     "Avancement : après « Facturer dans Axonaut », retour sur l'onglet Avancement pour facturer les commandes suivantes",
   ]},

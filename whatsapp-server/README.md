@@ -46,3 +46,13 @@ Si Tailscale est installé sur le NAS (PocketBase) et relaie le réseau de l'ate
 (`192.168.1.0/24` en route annoncée + approuvée dans la console Tailscale), la page mobile et ce
 serveur restent joignables depuis un téléphone connecté à Tailscale, même hors du Wi-Fi de
 l'atelier.
+
+## Photos libres (sans commande)
+
+Onglet **Photo libre** de la page mobile : on choisit un dossier et un sous-dossier (ou on en crée un),
+on prend la photo avec l'iPhone, elle est enregistrée dans ce dossier **du réseau**.
+
+- Dossier racine par défaut : `\\SB-CONFECTION\Atelier CSB\Photos` (créé au besoin). Pour en utiliser un autre,
+  définir la variable d'environnement `CSB_PHOTOS_ROOT` avant de lancer le serveur.
+- Les fichiers s'appellent `Photo_AAAAMMJJ_HHMMSS.jpg` (avec la note saisie, s'il y en a une).
+- Le serveur doit tourner sous un compte Windows qui a le droit d'écrire dans ce dossier.

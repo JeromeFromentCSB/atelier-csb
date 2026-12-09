@@ -150,11 +150,11 @@
         <div class="f"><label>Nom du contact sur l'adresse</label><input type="text" data-k="address_contact_name"></div>
         <div class="f" style="max-width:200px;"><label>Type</label><select data-k="type"><option value="prospect">Prospect</option><option value="customer">Client</option></select></div>
       </div>
-      ${editing ? '' : `<label style="display:flex; gap:8px; align-items:center; margin-top:8px;"><input type="checkbox" data-k="isB2C" style="width:auto;"> Particulier (B2C)</label>`}
+      ${editing ? '' : `<div class="row"><div class="f" style="max-width:260px;"><label>Particulier ou société *</label><select data-k="kind"><option value="societe">Société</option><option value="particulier">Particulier</option></select></div></div>`}
       <div class="row"><div class="f" style="min-width:100%;"><label>Commentaires</label><textarea data-k="comments"></textarea></div></div>
       <div class="dupbox"></div>
       <div class="sec">
-        <h4>${editing ? 'Contacts' : 'Premier contact (facultatif)'}</h4>
+        <h4>${editing ? 'Contacts' : 'Contacts (facultatif)'}</h4>
         <div class="contacts"></div>
       </div>
       <div class="status"></div>
@@ -174,6 +174,7 @@
     let company = null;
     let contacts = [];
     field('address_country').value = 'France';
+    if(!editing) field('type').value = 'customer'; // type par défaut : Client (modifiable)
     if(editing){
       status('Chargement de la fiche…');
       try{
@@ -193,12 +194,22 @@
     renderContacts();
     field('name').focus();
 
+    // Particulier : pas de SIRET ni de n° de TVA, et pas de recherche dans l'annuaire des sociétés.
+    const nameLabel = bg.querySelector('.name-wrap label');
+    function applyKind(){
+      const part = !editing && field('kind') && field('kind').value === 'particulier';
+      ['siret', 'intracommunity_number'].forEach(k => { field(k).disabled = part; if(part) field(k).value = ''; });
+      nameLabel.textContent = part ? 'Nom du client *' : 'Nom de la société (ou du client) *';
+      if(part){ bg.querySelector('.sugg').classList.remove('show'); bg.querySelector('.dupbox').innerHTML = ''; }
+    }
+    if(!editing){ field('kind').addEventListener('change', applyKind); applyKind(); }
+
     // --- Recherche dans l'annuaire pendant la saisie ---
     const sugg = $('.sugg');
     let reqId = 0, lastResults = [];
     const runSearch = debounce(async () => {
       const name = field('name').value.trim();
-      if(name.length < 3){ sugg.classList.remove('show'); return; }
+      if(name.length < 3 || (field('kind') && field('kind').value === 'particulier')){ sugg.classList.remove('show'); return; }
       const my = ++reqId;
       sugg.innerHTML = '<div class="sg"><span class="b">Recherche dans l\'annuaire des entreprises…</span></div>'; sugg.classList.add('show');
       try{
@@ -269,9 +280,15 @@
       </tr>`;
     }
     function renderContacts(){
-      const rows = editing ? contacts.concat([{}]) : [contacts[0] || {}];
+      const rows = editing ? contacts.concat([{}]) : (contacts.length ? contacts : [{}]);
       $('.contacts').innerHTML = `<table>${rows.map(contactRow).join('')}</table>
-        ${editing ? '<div class="hint" style="margin:6px 0 0;">La dernière ligne sert à ajouter un contact.</div>' : ''}`;
+        ${editing ? '<div class="hint" style="margin:6px 0 0;">La dernière ligne sert à ajouter un contact.</div>' : '<button class="btn small" type="button" data-addc style="margin-top:6px;">＋ Ajouter un contact</button>'}`;
+      const addc = bg.querySelector('[data-addc]');
+      if(addc) addc.addEventListener('click', () => {
+        contacts = Array.from(bg.querySelectorAll('tr[data-ci]')).map((tr, i) => readContact(i)); // garde la saisie en cours
+        contacts.push({});
+        renderContacts();
+      });
       bg.querySelectorAll('[data-csave]').forEach(b => b.addEventListener('click', () => saveContact(Number(b.dataset.csave), b)));
     }
     const readContact = i => {
@@ -325,10 +342,11 @@
             if(check) saved = Object.assign({}, saved || {}, check);
           }
         }else{
-          Object.assign(body, { is_prospect: v('type') !== 'customer', is_customer: v('type') === 'customer', isB2C: field('isB2C').checked, currency: 'EUR', language: 'fr' });
-          const c0 = readContact(0);
-          if(c0.firstname || c0.lastname || c0.email || c0.phone_number || c0.cellphone_number){
-            body.employees = [{ firstname: c0.firstname, lastname: c0.lastname || v('name'), email: c0.email, phoneNumber: c0.phone_number, cellphoneNumber: c0.cellphone_number, is_billing_contact: true }];
+          Object.assign(body, { is_prospect: v('type') !== 'customer', is_customer: v('type') === 'customer', isB2C: v('kind') === 'particulier', currency: 'EUR', language: 'fr' });
+          const list = Array.from(bg.querySelectorAll('tr[data-ci]')).map((tr, i) => readContact(i))
+            .filter(c => c.firstname || c.lastname || c.email || c.phone_number || c.cellphone_number);
+          if(list.length){
+            body.employees = list.map((c, i) => ({ firstname: c.firstname, lastname: c.lastname || v('name'), email: c.email, phoneNumber: c.phone_number, cellphoneNumber: c.cellphone_number, is_billing_contact: i === 0 }));
           }
           status('Création dans Axonaut…');
           saved = await axonaut('/companies', 'POST', body);

@@ -250,7 +250,7 @@ async function openProduct(id){
 }
 function newProductDraft(){
   const cat = document.getElementById('cat').value, pt = document.getElementById('ptype').value;
-  return { name: '', product_code: '', internal_id: '', category: cat, type: pt || 'Marchandise', unit: '', price: '', tax_rate: 20, job_costing: '', location: '', description: '' };
+  return { name: '', product_code: '', internal_id: '', category: cat, type: pt || 'Marchandise', unit: '', price: '', tax_rate: 20, job_costing: '', location: '', description: '', custom_fields: {} };
 }
 function startNewProduct(){
   selectedId = '__new__';
@@ -278,6 +278,7 @@ function renderForm(p, isNew){
           <div id="catNewBox" style="display:none; margin-top:4px; gap:6px;"><input id="catNew" placeholder="Nom de la nouvelle catégorie" style="flex:1;"><button type="button" id="catNewOk">Ajouter</button><button type="button" id="catNewNo">✕</button></div></div>
         <div class="f"><label>Type de produit</label>
           <select data-k="product_type" ${dis}>${PRODUCT_TYPES.some(t => t.label === p.type) ? '' : `<option value="" selected>${esc(p.type || '— non renseigné —')}</option>`}${PRODUCT_TYPES.map(t => `<option value="${t.code}" ${t.label === p.type ? 'selected' : ''}>${t.label}</option>`).join('')}</select></div>
+        <div class="f"><label>Affectation</label><select data-k="affect" ${dis}>${affectOptions(affectOf(p))}</select></div>
         <div class="f"><label>Unité</label><input data-k="unit" value="${esc(p.unit)}" ${dis}></div>
         <div class="f"><label>Prix de vente HT (€)</label><input data-k="price" type="number" step="0.01" value="${esc(p.price)}" ${dis}></div>
         <div class="f"><label>TVA (%)</label><input data-k="tax_rate" type="number" step="0.1" value="${esc(p.tax_rate)}" ${dis}></div>
@@ -306,6 +307,9 @@ function renderForm(p, isNew){
     </div>
     ${!isNew && p.stock != null ? `<div class="card"><b>Stock Axonaut :</b> ${esc(p.stock)}${p.stock_threshold != null ? ' · seuil ' + esc(p.stock_threshold) : ''}</div>` : ''}`;
   showThumb(p.product_code);
+  // valeurs d'Affectation définies dans Axonaut : la liste est complétée dès qu'elles sont lues
+  const affSel = main.querySelector('[data-k="affect"]');
+  loadAffectDefs().then(() => { if(affSel.isConnected) affSel.innerHTML = affectOptions(affSel.value); });
   // Catégorie : liste de toutes les catégories existantes, ou saisie d'une nouvelle
   const catSel = document.getElementById('catSel'), catInput = main.querySelector('[data-k="category"]');
   const catBox = document.getElementById('catNewBox'), catNew = document.getElementById('catNew');
@@ -422,6 +426,10 @@ async function writeImage(code, state){
   renderList();
 }
 // Lit les champs du formulaire ; pour une modification, ne garde que ce qui a changé
+function affectOptions(cur){
+  const list = [...new Set(allAffects().concat(cur ? [cur] : []))];
+  return '<option value="">— aucune —</option>' + list.map(x => `<option value="${esc(x)}" ${x === cur ? 'selected' : ''}>${esc(x)}</option>`).join('');
+}
 function readForm(p, isNew){
   const get = k => main.querySelector(`[data-k="${k}"]`);
   const body = {};
@@ -442,6 +450,8 @@ function readForm(p, isNew){
     const t = PRODUCT_TYPES.find(x => String(x.code) === typeSel.value);
     if(t && (isNew || t.label !== p.type)) body.product_type = t.code;
   }
+  const aff = get('affect').value;
+  if(isNew ? aff !== '' : aff !== affectOf(p)) body.custom_fields = { [AFFECT]: aff };
   const desc = get('description').value.trim();
   if(isNew ? desc !== '' : desc !== htmlToText(p.description)) body.description = textToHtml(desc);
   const offEl = get('disabled');
@@ -511,6 +521,7 @@ async function duplicate(p){
   const t = PRODUCT_TYPES.find(x => x.label === p.type);
   if(t) body.product_type = t.code;
   if(p.description) body.description = p.description;
+  if(affectOf(p)) body.custom_fields = { [AFFECT]: affectOf(p) };
   if(btn) btn.disabled = true;
   st.className = 'status'; st.textContent = 'Duplication…';
   try{
@@ -563,8 +574,10 @@ async function save(p){
   btn.disabled = true; st.className = 'status'; st.textContent = 'Enregistrement…';
   try{
     if(Object.keys(body).length){
+      const cf = Object.assign({}, p.custom_fields || {}, body.custom_fields || {});
       const saved = await CSBClients.axonaut('/products/' + p.id, 'PATCH', body);
       Object.assign(p, saved && saved.id ? saved : body);
+      if(body.custom_fields && !(saved && saved.custom_fields && AFFECT in saved.custom_fields)) p.custom_fields = cf;
       if(body.product_type && !(saved && saved.type)) p.type = (PRODUCT_TYPES.find(x => x.code === body.product_type) || {}).label;
       if('disabled' in body) p.disabled = body.disabled === 'true';
       notifyProductChanged(p);
