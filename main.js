@@ -233,6 +233,41 @@ app.on('web-contents-created', (_event, contents) => {
   });
 });
 
+// Douchette : quand le bon de fabrication est affiché dans sa propre fenêtre (PDF ouvert par
+// l'application), c'est cette fenêtre qui reçoit les touches « tapées » par la douchette. On repère
+// la rafale (touches très rapprochées + Entrée) et, si elle contient un code de bon de fabrication,
+// on la transmet à la fenêtre principale qui valide la ligne.
+const SCAN_QWERTY = { Minus: ['-', '_'], Equal: ['=', '+'], Slash: ['/', '?'], Semicolon: [';', ':'], Period: ['.', '>'], Comma: [',', '<'],
+  Digit1: ['1', '!'], Digit2: ['2', '@'], Digit3: ['3', '#'], Digit4: ['4', '$'], Digit5: ['5', '%'], Digit6: ['6', '^'], Digit7: ['7', '&'], Digit8: ['8', '*'], Digit9: ['9', '('], Digit0: ['0', ')'] };
+function scanQwertyChar(input) {
+  const code = input.code || '';
+  if (/^Key[A-Z]$/.test(code)) { const c = code.slice(3); return input.shift ? c : c.toLowerCase(); }
+  if (/^Numpad[0-9]$/.test(code)) return code.slice(6);
+  const k = SCAN_QWERTY[code]; return k ? k[input.shift ? 1 : 0] : '';
+}
+const SCAN_RE = /[?&]o=[^&# ]+&(?:l=[0-9]+|x=1|v=1|a=[A-Za-z0-9]+)/;
+app.on('browser-window-created', (_e, w) => {
+  let buf = { key: '', code: '', last: 0 };
+  w.webContents.on('before-input-event', (event, input) => {
+    if (w === mainWindow || input.type !== 'keyDown' || input.control || input.alt || input.meta) return;
+    const now = Date.now();
+    if (now - buf.last > 120) buf = { key: '', code: '', last: now };
+    buf.last = now;
+    if (input.key === 'Enter') {
+      const a = buf.key, b = buf.code;
+      buf = { key: '', code: '', last: 0 };
+      const hit = SCAN_RE.test(a) ? a : (SCAN_RE.test(b) ? b : null);
+      if (hit && mainWindow && !mainWindow.isDestroyed()) {
+        event.preventDefault();
+        mainWindow.webContents.send('csb:scan-code', hit);
+      }
+      return;
+    }
+    if (input.key && input.key.length === 1) buf.key += input.key;
+    buf.code += scanQwertyChar(input);
+  });
+});
+
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return; // deuxième lancement : la fenêtre s'ouvre dans le premier programme
   createWindow();

@@ -91,6 +91,11 @@ contextBridge.exposeInMainWorld('csbHost', {
   emailSend: (message) => ipcRenderer.invoke('csb:email-send', message),
   logoDataUrl: () => ipcRenderer.invoke('csb:logo-data-url'),
   trashFile: (filePath) => ipcRenderer.invoke('csb:trash-file', filePath),
+  onScanCode: (callback) => {
+    const listener = (_event, text) => callback(text);
+    ipcRenderer.on('csb:scan-code', listener);
+    return () => ipcRenderer.removeListener('csb:scan-code', listener);
+  },
   onWebviewOpenTab: (callback) => {
     const listener = (_event, url) => callback(url);
     ipcRenderer.on('csb:webview-open-tab', listener);

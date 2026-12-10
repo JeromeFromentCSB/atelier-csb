@@ -111,6 +111,11 @@
   table.lines tr.section td{ background:#F2F5FA; }
   table.lines tr.section input{ font-weight:700; color:#1F3A66; }
   .l-actions{ display:flex; gap:0; justify-content:flex-start; align-items:center; margin-top:6px; }
+  .l-grip{ cursor:grab; padding:0 6px; color:var(--muted); font-size:16px; line-height:1; user-select:none; }
+  .l-grip:active{ cursor:grabbing; }
+  #linesBody tr.dragging{ opacity:.45; }
+  #linesBody tr.drop-before > td{ box-shadow:inset 0 3px 0 var(--ink, #211C16); }
+  #linesBody tr.drop-after > td{ box-shadow:inset 0 -3px 0 var(--ink, #211C16); }
   .l-sel{ width:15px !important; height:15px; margin:0 6px 0 2px; cursor:pointer; }
   table.lines tr.selected td{ background:#FFF8E6; }
   .sel-bar{ display:none; align-items:center; gap:8px; flex-wrap:wrap; background:#FFF8E6; border:1px solid #EBD59A; border-radius:8px; padding:6px 10px; margin-bottom:10px; font-size:13px; }
@@ -2170,7 +2175,7 @@ function mailClipFiles(){
     const on = e => { if(e.data && e.data.type === 'csb:attach-clip-data' && e.data.id === id) done(e.data.files || []); };
     const t = setTimeout(() => done([]), 800);
     window.addEventListener('message', on);
-    window.parent.postMessage({ type: 'csb:attach-clip-get', id, take: true }, '*');
+    window.top.postMessage({ type: 'csb:attach-clip-get', id, take: true }, '*'); // le devis est dans le module Axonaut : on parle au socle
   });
 }
 async function pasteDocument(category){
@@ -3418,7 +3423,7 @@ function renderLines(){
   const rates = taxRates || [20, 10, 5.5, 0];
   body.innerHTML = current.lines.map((l, i) => {
     const selBox = `<input type="checkbox" class="l-sel" data-sel="${i}" ${selectedLines.has(l) ? 'checked' : ''} title="Sélectionner pour copier">`;
-    const actions = locked ? `<div class="l-actions">${selBox}</div>` : `<div class="l-actions"><input type="checkbox" class="l-sel" data-sel="${i}" ${selectedLines.has(l) ? 'checked' : ''} title="Sélectionner (copier, dupliquer, supprimer plusieurs lignes)"><button class="iconbtn" data-act="dup" data-i="${i}" title="Dupliquer la ligne">⧉</button><button class="iconbtn" data-act="up" data-i="${i}" title="Monter">▲</button><button class="iconbtn" data-act="down" data-i="${i}" title="Descendre">▼</button><button class="iconbtn" data-act="del" data-i="${i}" title="Supprimer la ligne">✕</button></div>`;
+    const actions = locked ? `<div class="l-actions">${selBox}</div>` : `<div class="l-actions"><span class="l-grip" draggable="true" data-grip="${i}" title="Glisser avec la souris pour déplacer la ligne">⠿</span><input type="checkbox" class="l-sel" data-sel="${i}" ${selectedLines.has(l) ? 'checked' : ''} title="Sélectionner (copier, dupliquer, supprimer plusieurs lignes)"><button class="iconbtn" data-act="dup" data-i="${i}" title="Dupliquer la ligne">⧉</button><button class="iconbtn" data-act="up" data-i="${i}" title="Monter">▲</button><button class="iconbtn" data-act="down" data-i="${i}" title="Descendre">▼</button><button class="iconbtn" data-act="del" data-i="${i}" title="Supprimer la ligne">✕</button></div>`;
     if(l.type === 'section'){
       return `<tr class="section ${selectedLines.has(l) ? 'selected' : ''}" data-row="${i}"><td colspan="4"><div style="display:flex; align-items:center; gap:8px;"><input type="text" data-f="name" data-i="${i}" value="${escapeHtml(l.name)}" placeholder="Titre de section (ex. Casaques)"><span class="sec-count" id="sc-${i}"></span>${actions.replace('l-actions', 'l-actions" style="margin-top:0;')}</div></td></tr>`;
     }
@@ -3494,6 +3499,39 @@ function renderLines(){
     bindSelection();
     return;
   }
+  // Déplacement à la souris : on saisit la poignée ⠿ et on dépose sur la ligne voulue
+  // (moitié haute = avant, moitié basse = après).
+  let dragFrom = null;
+  const clearDrop = () => body.querySelectorAll('tr.drop-before, tr.drop-after').forEach(t => t.classList.remove('drop-before', 'drop-after'));
+  body.querySelectorAll('[data-grip]').forEach(g => {
+    g.addEventListener('dragstart', e => {
+      dragFrom = Number(g.dataset.grip);
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', 'ligne-devis');
+      const tr = g.closest('tr'); if(tr) { tr.classList.add('dragging'); try{ e.dataTransfer.setDragImage(tr, 20, 10); }catch(_){} }
+    });
+    g.addEventListener('dragend', () => { dragFrom = null; clearDrop(); body.querySelectorAll('tr.dragging').forEach(t => t.classList.remove('dragging')); });
+  });
+  body.querySelectorAll('tr[data-row]').forEach(tr => {
+    tr.addEventListener('dragover', e => {
+      if(dragFrom === null) return;
+      e.preventDefault(); e.dataTransfer.dropEffect = 'move';
+      const r = tr.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+      clearDrop(); tr.classList.add(after ? 'drop-after' : 'drop-before');
+    });
+    tr.addEventListener('drop', e => {
+      if(dragFrom === null) return;
+      e.preventDefault();
+      const r = tr.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+      let to = Number(tr.dataset.row) + (after ? 1 : 0);
+      const from = dragFrom; dragFrom = null; clearDrop();
+      const lines = current.lines;
+      const [moved] = lines.splice(from, 1);
+      if(from < to) to--;
+      lines.splice(to, 0, moved);
+      if(to !== from){ renderLines(); renderTotals(); changed(); } else renderLines();
+    });
+  });
   body.querySelectorAll('[data-act]').forEach(btn => btn.addEventListener('click', () => {
     const i = Number(btn.dataset.i);
     const lines = current.lines;

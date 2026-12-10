@@ -1272,7 +1272,7 @@ async function copyAttachmentToClip(a, b){
   try{
     if(!a.contentBase64 && a.part) await ensureAttachment(a);
     if(!a.contentBase64) throw new Error('contenu introuvable');
-    window.parent.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
+    window.top.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
     b.textContent = '✔ Copiée';
   }catch(err){ b.textContent = '⚠'; alert('Copie impossible : ' + err.message); }
   setTimeout(() => { b.textContent = old; }, 2500);
@@ -1300,7 +1300,7 @@ function wireCopyBtns(root){
       try{
         if(!a.contentBase64 && a.part) await ensureAttachment(a);
         if(!a.contentBase64) throw new Error('contenu introuvable');
-        window.parent.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
+        window.top.postMessage({ type: 'csb:attach-clip', files: [{ filename: a.filename, contentType: a.contentType, contentBase64: a.contentBase64 }] }, '*');
         b.textContent = '✔'; b.title = 'Copiée : va dans le devis, « 📋 Coller »';
       }catch(err){ b.textContent = '⚠'; alert('Copie impossible : ' + err.message); }
       setTimeout(() => { b.textContent = '📋'; }, 2500);

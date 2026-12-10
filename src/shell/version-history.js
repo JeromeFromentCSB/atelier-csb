@@ -2,6 +2,13 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.82', items: [
+    "Devis : les lignes se déplacent à la souris (poignée ⠿)",
+    "Mail : correction du copier/coller d'une pièce jointe vers un devis",
+    "Douchette : un code bipé alors que le bon de fabrication est affiché dans sa fenêtre PDF valide bien la ligne",
+    "Commande : bouton « 🚚 Valider l'expédition » dans les détails de la commande",
+    "Bon de fabrication : un nom de société trop long passe à la ligne au lieu de recouvrir le QR code",
+  ]},
   { v: '0.2.81', items: [
     "Mail : bouton « 📋 Copier » sur une pièce jointe, puis « 📋 Coller » dans un devis (documents Fabrication / Demande de prix)",
     "Achats Textiles : ligne du devis (tailles, quantités) sous chaque achat, et PDF des achats par fournisseur puis par client",

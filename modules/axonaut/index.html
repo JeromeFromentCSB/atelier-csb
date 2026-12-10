@@ -3082,8 +3082,11 @@ async function generateBonDeFabrication(q, clientAddress, opts = {}){
 
     yy -= 8;
     if(clientName){
-      page.drawText(clientName, { x: left, y: yy, size: 17, font: fontBold, color: navy });
-      yy -= 18;
+      // Nom trop long : retour à la ligne avant la colonne de droite (titre, n°, date, QR « Commande »)
+      wrapPdfText(clientName, fontBold, 17, (right - 190) - left).forEach(nl => {
+        page.drawText(nl, { x: left, y: yy, size: 17, font: fontBold, color: navy });
+        yy -= 18;
+      });
     }
     if(objetTxt){
       wrapPdfText('Objet : ' + objetTxt, fontBold, 10, withCodes ? right - left - 200 : right - left).forEach(line => { page.drawText(line, { x: left, y: yy, size: 10, font: fontBold }); yy -= 13; });
@@ -5298,7 +5301,19 @@ function renderBlScanInfo(state){
   if(!el && res){ el = document.createElement('div'); el.id = 'blScanInfo'; el.style.cssText = 'margin-top:10px; font-family:sans-serif; font-size:.85rem;'; res.parentNode.insertBefore(el, res); }
   if(!el) return;
   const ex = state && state._expedie;
-  if(!ex){ el.innerHTML = ''; return; }
+  if(!ex){
+    // Pas encore expédiée : même validation que le QR « Expédition » du bon de fabrication
+    if(!state || !currentBlRecord){ el.innerHTML = ''; return; }
+    el.innerHTML = '<button class="btn" id="blShipBtn" title="Enregistre l\'expédition de la commande (comme le QR « Expédition » du bon de fabrication)">🚚 Valider l\'expédition</button>';
+    document.getElementById('blShipBtn').onclick = async (e) => {
+      const r = currentBlRecord;
+      if(!r) return;
+      e.currentTarget.disabled = true;
+      await handleScan(scanUrlFor(r.contractId, 'x'));
+      renderBlScanInfo((currentBlPbRecord && currentBlPbRecord.lines_state) || {});
+    };
+    return;
+  }
   el.innerHTML = `<span style="background:#E3F2E4; color:#2E7D32; font-weight:700; border-radius:999px; padding:3px 10px;">🚚 Expédiée le ${escapeHtml(new Date(ex.at).toLocaleString('fr-FR'))}${ex.by ? ' par ' + escapeHtml(ex.by) : ''}</span>`
     + (isAdminUser() ? ' <button class="btn ghost" id="blUnshipBtn" style="padding:2px 8px; font-size:.75rem;">Annuler l\'expédition</button>' : '');
   const b = document.getElementById('blUnshipBtn');

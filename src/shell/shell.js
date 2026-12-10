@@ -308,6 +308,8 @@
   setInterval(pollScanPoste, 2500);
   // Douchette bipée depuis n'importe quel module : on ouvre Gestion Commande (fenêtre au premier plan)
   // qui traite le code.
+  // Code bipé alors qu'une fenêtre de document (bon de fabrication en PDF) avait le focus : relayé par le processus principal.
+  if (window.csbHost && window.csbHost.onScanCode) window.csbHost.onScanCode((text) => window.postMessage({ type: 'csb:scan-code', text }, '*'));
   window.addEventListener('message', (event) => {
     const d = event.data;
     if (!d || d.type !== 'csb:scan-code' || !d.text) return;
