@@ -806,6 +806,7 @@ async function loadMessages(append){
       messages = mapped;
     }
     loadedCount += items.length;
+    items.forEach(m => { if(m.from) addrLearn(m.from.email, m.from.name, 1); });
     // Les épinglés plus anciens que les mails chargés sont ajoutés APRÈS l'affichage (voir
     // loadOlderPinned), pour ne jamais retarder la liste.
     if(!append) setTimeout(() => loadOlderPinned(currentMailbox), 0);
@@ -1090,6 +1091,7 @@ async function openMessage(id){
     if(selectedMessageId !== id) return; // un autre mail a été cliqué entre-temps
     currentMailFull = m;
     currentAttachments = m.attachments || [];
+    addrLearnList(m.to, 1); addrLearnList(m.cc, 1);
     // L'ouverture marque le mail comme lu côté serveur — on reflète ça tout de suite dans la
     // liste locale sans attendre un rechargement complet.
     const localMsg = messages.find(x => x.id === id);
@@ -1288,7 +1290,20 @@ document.addEventListener('keydown', e => {
   const a = currentAttachments[parseInt(chip.dataset.idx, 10)];
   if(a){ e.preventDefault(); copyAttachmentToClip(a, b); }
 });
+// Pièces jointes (≤ 8 Mo) téléchargées dès l'ouverture du mail : au clic l'aperçu est immédiat.
+let prefetchRun = 0;
+function prefetchAttachments(){
+  const run = ++prefetchRun, list = currentAttachments;
+  setTimeout(async () => {
+    for(const a of list || []){
+      if(run !== prefetchRun || list !== currentAttachments) return; // un autre mail est ouvert
+      if(!a.part || a.contentBase64 || (a.size || 0) > 8 * 1024 * 1024) continue;
+      try{ await ensureAttachment(a); }catch(e){ /* retenté au clic */ }
+    }
+  }, 300);
+}
 function wireCopyBtns(root){
+  prefetchAttachments();
   root.querySelectorAll('.attach-chip').forEach(chip => {
     const b = chip.querySelector('[data-copyatt]');
     if(!b) return;
@@ -2216,6 +2231,7 @@ async function cmpSend(){
   btn.disabled = true; status.className = ''; status.textContent = 'Envoi…';
   try{
     await window.csbHost.emailSend(msg);
+    addrLearnList(msg.to, 3); addrLearnList(msg.cc, 2); addrLearnList(msg.bcc, 2); // les adresses utilisées passent en tête
     cmpClose(true);
     cmpToast('✉️ Message envoyé à ' + to.map(cmpEmailOf).join(', '));
     if(typeof dmLoad === 'function' && o) setTimeout(() => { try{ dmLoad(true); }catch(e){} }, 4000);
@@ -2265,11 +2281,96 @@ function cmpWire(){
   });
   document.addEventListener('keydown', e => {
     if(!document.getElementById('cmpOverlay').classList.contains('show')) return;
+    if(window.addrSuggestOpen && window.addrSuggestOpen()) return; // la liste de propositions gère Échap / Entrée
     if(e.key === 'Escape'){ e.preventDefault(); cmpClose(false); }
     if(e.key === 'Enter' && (e.ctrlKey || e.metaKey)){ e.preventDefault(); cmpSend(); }
   }, true);
 }
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', cmpWire); else cmpWire();
+
+// ---------- Carnet d'adresses (propositions à la saisie du destinataire) ----------
+// Mémorise les adresses des mails reçus, ouverts et envoyés (sur ce poste) ; à la saisie dans À / Cc / Cci,
+// les adresses ou noms qui correspondent sont proposés.
+const ADDR_KEY = 'csb_mail_adresses';
+let addrBook = (() => { try{ return JSON.parse(localStorage.getItem(ADDR_KEY)) || {}; }catch(e){ return {}; } })();
+let addrSaveTimer = null;
+function addrLearn(email, name, weight){
+  email = String(email || '').trim().toLowerCase();
+  if(!/^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$/.test(email)) return;
+  if(/^(no-?reply|noreply|do-?not-?reply|mailer-daemon)@/.test(email)) return;
+  const e = addrBook[email] || (addrBook[email] = { n: 0 });
+  name = String(name || '').replace(/^["'\s]+|["'\s]+$/g, '');
+  if(name && name.toLowerCase() !== email) e.name = name;
+  e.n += weight || 1; e.t = Date.now();
+  clearTimeout(addrSaveTimer);
+  addrSaveTimer = setTimeout(() => {
+    const keys = Object.keys(addrBook);
+    if(keys.length > 5000) keys.sort((a, b) => (addrBook[a].t || 0) - (addrBook[b].t || 0)).slice(0, keys.length - 5000).forEach(k => delete addrBook[k]);
+    try{ localStorage.setItem(ADDR_KEY, JSON.stringify(addrBook)); }catch(err){}
+  }, 800);
+}
+// « Nom <a@b.fr>, c@d.fr » -> mémorise chaque adresse
+function addrLearnList(text, weight){
+  String(text || '').split(/[,;]+(?=(?:[^"]*"[^"]*")*[^"]*$)/).forEach(part => {
+    const m = part.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    if(m) addrLearn(m[2], m[1], weight); else addrLearn(part, '', weight);
+  });
+}
+function addrSearch(q){
+  q = q.trim().toLowerCase();
+  if(q.length < 2) return [];
+  return Object.entries(addrBook)
+    .filter(([em, v]) => em.includes(q) || (v.name || '').toLowerCase().includes(q))
+    .sort((a, b) => (b[0].startsWith(q) ? 1 : 0) - (a[0].startsWith(q) ? 1 : 0) || (b[1].n - a[1].n) || ((b[1].t || 0) - (a[1].t || 0)))
+    .slice(0, 8);
+}
+function addrWire(){
+  let box = null, items = [], sel = 0, inp = null;
+  const close = () => { if(box) box.style.display = 'none'; items = []; };
+  const open = () => !!(box && box.style.display !== 'none' && items.length);
+  function draw(){
+    if(!box){
+      box = document.createElement('div');
+      box.style.cssText = 'position:fixed; z-index:900; background:#fff; border:1px solid #E7E0D3; border-radius:8px; box-shadow:0 8px 24px rgba(0,0,0,.18); max-height:260px; overflow-y:auto; font:13px sans-serif; display:none;';
+      document.body.appendChild(box);
+    }
+    if(!items.length){ box.style.display = 'none'; return; }
+    const r = inp.getBoundingClientRect();
+    box.style.left = r.left + 'px'; box.style.top = (r.bottom + 2) + 'px'; box.style.minWidth = Math.max(r.width, 280) + 'px';
+    box.innerHTML = items.map(([em, v], i) => `<div data-i="${i}" style="padding:6px 10px; cursor:pointer; ${i === sel ? 'background:#F3EEE5;' : ''}"><b>${escapeHtml(v.name || em)}</b>${v.name ? ` <span style="color:#8A8074;">${escapeHtml(em)}</span>` : ''}</div>`).join('');
+    box.style.display = '';
+    box.querySelectorAll('[data-i]').forEach(el => el.addEventListener('mousedown', e => { e.preventDefault(); pick(Number(el.dataset.i)); }));
+  }
+  function pick(i){
+    const it = items[i]; if(!it || !inp) return;
+    const parts = inp.value.split(/[,;]/);
+    parts[parts.length - 1] = ' ' + (it[1].name ? `${it[1].name.replace(/[<>,;"]/g, '')} <${it[0]}>` : it[0]);
+    inp.value = parts.join(',').replace(/^[,\s]+/, '').replace(/\s*,\s*/g, ', ').trim() + ', ';
+    close(); inp.focus();
+  }
+  function onInput(e){
+    inp = e.target;
+    const last = inp.value.split(/[,;]/).pop();
+    items = addrSearch(last.replace(/<.*$/, ''));
+    sel = 0; draw();
+  }
+  ['cmpTo', 'cmpCc', 'cmpBcc'].forEach(id => {
+    const el = document.getElementById(id);
+    if(!el) return;
+    el.setAttribute('autocomplete', 'off');
+    el.addEventListener('input', onInput);
+    el.addEventListener('blur', () => setTimeout(close, 150));
+    el.addEventListener('keydown', e => {
+      if(!open()) return;
+      if(e.key === 'ArrowDown'){ e.preventDefault(); sel = (sel + 1) % items.length; draw(); }
+      else if(e.key === 'ArrowUp'){ e.preventDefault(); sel = (sel - 1 + items.length) % items.length; draw(); }
+      else if(e.key === 'Enter' || e.key === 'Tab'){ e.preventDefault(); e.stopPropagation(); pick(sel); }
+      else if(e.key === 'Escape'){ e.preventDefault(); e.stopPropagation(); close(); }
+    }, true);
+  });
+  window.addrSuggestOpen = open;
+}
+if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', addrWire); else addrWire();
 </script>
 
 <div id="cmpOverlay">

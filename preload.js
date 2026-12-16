@@ -67,6 +67,8 @@ contextBridge.exposeInMainWorld('csbHost', {
   listDir: (dirPath) => ipcRenderer.invoke('csb:list-dir', dirPath),
   readFileBytes: (filePath) => ipcRenderer.invoke('csb:read-file-bytes', filePath),
   clipboardContent: () => ipcRenderer.invoke('csb:clipboard-content'),
+  attachClipSet: (files) => ipcRenderer.invoke('csb:attach-clip-set', files),
+  attachClipGet: (take) => ipcRenderer.invoke('csb:attach-clip-get', !!take),
   startSearchFiles: (rootPath, query, exts, includeRecycle) => ipcRenderer.invoke('csb:search-files-start', { rootPath, query, exts, includeRecycle }),
   onSearchFilesProgress: (callback) => {
     const listener = (_event, payload) => callback(payload);

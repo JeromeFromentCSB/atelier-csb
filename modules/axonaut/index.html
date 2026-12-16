@@ -1941,6 +1941,8 @@ function moduleRecordToRecord(rec){
     source: 'module', moduleRec: rec,
     contractId: linkedId || id,
     linkedContractId: linkedId,
+    // commande créée dans Axonaut au moment de facturer (devis accepté) : la facture y est rattachée
+    axonautContractId: (d.axonautDoc && d.axonautDoc.contractId) || linkedId || null,
     numeroCommande: d.axonautOrderName || rec.numero || id,
     objet: ((d.commande && d.commande.title) || d.title || '').trim(), // objet du devis, affiché à côté du numéro
     clientCompany: client.name || rec.client_nom || '',
@@ -1988,7 +1990,12 @@ function moduleQuotation(r){
 async function fetchAllOrders(){
   const [rawContracts, moduleRecs] = await Promise.all([fetchAllContracts(), fetchModuleOrders()]);
   const moduleOrders = moduleRecs.map(moduleRecordToRecord);
-  const byLinked = new Map(moduleOrders.filter(m => m.linkedContractId).map(m => [String(m.linkedContractId), m]));
+  // commandes Axonaut reprises, ou créées depuis le module au moment de facturer : une seule ligne
+  const byLinked = new Map();
+  moduleOrders.forEach(m => {
+    const ax = (m.moduleRec.data || {}).axonautDoc;
+    [m.linkedContractId, ax && ax.contractId].filter(Boolean).forEach(id => byLinked.set(String(id), m));
+  });
   const axonautOrders = rawContracts.map(contractToRecord).filter(r => {
     const m = byLinked.get(String(r.contractId));
     if(!m) return true;
@@ -4268,7 +4275,7 @@ function closeBlModal(){
 // Icône en bout de ligne du tableau : € = facturée, € barré = non facturée.
 function isCommandeFacturee(r){
   if(Array.isArray(r.invoicesId) && r.invoicesId.length > 0) return true;
-  return !!invoicesByContract[String(r.contractId)];
+  return !!(invoicesByContract[String(r.contractId)] || (r.axonautContractId && invoicesByContract[String(r.axonautContractId)]));
 }
 function invoiceStatusIconHtml(r){
   return isCommandeFacturee(r)
@@ -6379,16 +6386,19 @@ document.getElementById('avToggleAll').addEventListener('click', () => {
 let acRows = [];
 // Lignes du devis de chaque commande (chargées en arrière-plan), affichées sous chaque achat.
 const acLines = new Map();
+// Des lignes du détail du devis on ne garde que les tailles (le reste — broderie, couleur, notes —
+// n'est pas utile pour commander le textile), une par ligne.
+function achatTailles(details){
+  const taille = /\b[Tt]ailles?\b|\bTAILLES?\b|\bpointure|\b(XXS|XS|XL|XXL|XXXL|[2-6]XL|TU)\b|(^|[\s\d(\/-])(S|M|L)(?=$|[\s:=,;)\/-])|\b\d{1,2}\s*ans\b|\b\d{2}\s*\/\s*\d{2}\b/;
+  return stripHtmlToText(details || '').split('\n').map(d => d.trim())
+    .filter(d => d && taille.test(d) && !/^tailles?\s*:?$/i.test(d));
+}
 function acDetailRow(r, i){
   const ls = acLines.get(String(r.contractId));
-  if(!ls) return `<tr class="ac-det" data-i="${i}"><td></td><td colspan="9" style="color:var(--muted); font-size:.75rem;">Chargement de la ligne du devis…</td></tr>`;
-  const l = ls[r.ln];
-  if(!l) return '';
-  const det = stripHtmlToText(l.details || '').split('\n').filter(Boolean);
-  const qn = l.quantity != null ? String(l.quantity).replace('.', ',') + (l.unit ? ' ' + l.unit : '') : '';
-  return `<tr class="ac-det" data-i="${i}"><td></td><td colspan="9" style="font-size:.78rem; color:var(--muted); padding-bottom:8px; cursor:pointer;">
-    <div><b style="color:var(--ink);">${escapeHtml(stripHtmlToText(l.title || l.product_name || ''))}</b>${qn ? ' — ' + escapeHtml(qn) : ''}${l.product_code ? ' · Réf ' + escapeHtml(l.product_code) : ''}</div>
-    ${det.map(d => `<div>${escapeHtml(d)}</div>`).join('')}</td></tr>`;
+  if(!ls) return '';
+  const tailles = achatTailles(ls[r.ln] && ls[r.ln].details);
+  if(!tailles.length) return '';
+  return `<tr class="ac-det" data-i="${i}"><td></td><td colspan="9" style="font-size:.8rem; padding-bottom:8px; cursor:pointer;">${tailles.map(t => `<div>${escapeHtml(t)}</div>`).join('')}</td></tr>`;
 }
 async function acLoadLines(){
   const ids = [...new Set(acRows.map(r => String(r.contractId)))].filter(id => !acLines.has(id));
@@ -6426,18 +6436,34 @@ async function acOpen(){
     body.innerHTML = `<div class="hint" style="padding:16px; color:var(--silk-red);">Erreur : ${escapeHtml(e.message)}</div>`;
   }
 }
+// Ordre de l'onglet et du PDF : fournisseur (« Sans fournisseur » à la fin), puis client, puis commande.
+const acFour = r => (r.f || '').trim() || 'Sans fournisseur';
+function acCompare(a, b){
+  const fa = acFour(a), fb = acFour(b);
+  return ((fa === 'Sans fournisseur') - (fb === 'Sans fournisseur')) || fa.localeCompare(fb, 'fr')
+    || String(a.client || '').localeCompare(String(b.client || ''), 'fr')
+    || String(a.numero).localeCompare(String(b.numero), 'fr', { numeric: true }) || a.ln - b.ln;
+}
+// Bandeaux insérés avant la première ligne d'un fournisseur, puis d'un client / d'une commande.
+function acGroupRows(rows, i){
+  const r = rows[i], p = rows[i - 1];
+  const newF = !p || acFour(p) !== acFour(r);
+  const newC = newF || p.client !== r.client || String(p.numero) !== String(r.numero);
+  return (newF ? `<tr><td colspan="10" style="background:#1C3861; color:#fff; font-weight:700;">${escapeHtml(acFour(r))}</td></tr>` : '')
+    + (newC ? `<tr><td colspan="10" style="background:var(--paper-2); font-weight:700;">${escapeHtml(r.client || 'Sans client')} — commande ${escapeHtml(r.numero)}</td></tr>` : '');
+}
 function acRender(){
   const filter = document.getElementById('acFilter').value;
   const q = document.getElementById('acSearch').value.trim().toLowerCase();
   let rows = acRows.filter(r => filter === 'tous' ? true : filter === 'actifs' ? r.e < 3 : filter === 'partiel' ? achatPartiel(r) : r.e === parseInt(filter, 10));
   if(q) rows = rows.filter(r => [r.numero, r.client, r.d, r.ref, r.f].join(' ').toLowerCase().includes(q));
-  rows.sort((a, b) => String(a.numero).localeCompare(String(b.numero), 'fr', { numeric:true }) || a.ln - b.ln);
+  rows.sort(acCompare);
   const cnt = ACHAT_ETATS.map((n, k) => `${acRows.filter(r => r.e === k).length} ${n.toLowerCase()}`).join(' · ');
   document.getElementById('acInfo').textContent = `${rows.length} achat(s) affiché(s) — total : ${cnt} · ${acRows.filter(achatPartiel).length} partiel(s)`;
   const body = document.getElementById('acBody');
   if(!rows.length){ body.innerHTML = '<div class="hint" style="padding:16px;">Aucun achat pour ce filtre.</div>'; return; }
   body.innerHTML = `<table class="sc-table"><thead><tr><th>Commande</th><th>Client</th><th>Réf</th><th>Article</th><th>Qté</th><th>Fournisseur</th><th>État</th><th>Commandé</th><th>Reçu</th><th>Date</th></tr></thead><tbody>` +
-    rows.map((r, i) => `<tr class="sc-row" data-i="${i}">
+    rows.map((r, i) => acGroupRows(rows, i) + `<tr class="sc-row" data-i="${i}">
       <td style="white-space:nowrap; font-weight:700;">${escapeHtml(r.numero)}</td><td>${escapeHtml(r.client)}</td>
       <td style="color:var(--muted); white-space:nowrap;">${escapeHtml(r.ref)}</td><td>${escapeHtml(r.d)}</td><td style="white-space:nowrap;">${escapeHtml(r.q)}</td>
       <td>${escapeHtml(r.f || '—')}</td>
@@ -6505,7 +6531,7 @@ async function acPdf(){
     }
     btn.textContent = 'Création du PDF…';
     const groups = new Map();
-    rows.forEach(r => { const f = (r.f || '').trim() || 'Sans fournisseur'; if(!groups.has(f)) groups.set(f, []); groups.get(f).push(r); });
+    rows.forEach(r => { const f = acFour(r); if(!groups.has(f)) groups.set(f, []); groups.get(f).push(r); });
     const names = [...groups.keys()].sort((a, b) => a === 'Sans fournisseur' ? 1 : b === 'Sans fournisseur' ? -1 : a.localeCompare(b, 'fr'));
 
     const pdfDoc = await PDFLib.PDFDocument.create();
@@ -6534,8 +6560,8 @@ async function acPdf(){
     const ensure = h => { if(y - h < bottom){ page = pdfDoc.addPage(PAGE); y = top; } };
     const qtyW = 95, textW = (right - left) - qtyW - 16;
     names.forEach(name => {
-      const items = groups.get(name).sort((a, b) => String(a.client || '').localeCompare(String(b.client || ''), 'fr') || String(a.numero).localeCompare(String(b.numero), 'fr', { numeric: true }) || a.ln - b.ln);
-      let lastClient = null;
+      const items = groups.get(name).sort(acCompare);
+      let lastGroup = null;
       ensure(60);
       page.drawRectangle({ x: left, y: y - 20, width: right - left, height: 22, color: navy });
       page.drawText(safe(name), { x: left + 8, y: y - 14, size: 11, font: bold, color: PDFLib.rgb(1, 1, 1) });
@@ -6546,24 +6572,24 @@ async function acPdf(){
         const l = (linesBy.get(String(r.contractId)) || [])[r.ln] || null;
         const tit = wrap(safe(stripHtmlToText((l && (l.title || l.product_name)) || r.d)), bold, 9.5, textW);
         const ref = (l && l.product_code) || r.ref;
-        const head = safe(`Commande ${r.numero}`);
-        if(r.client !== lastClient){
-          lastClient = r.client;
+        const group = r.client + '|' + r.numero;
+        if(group !== lastGroup){
+          lastGroup = group;
           ensure(18 + 40);
           page.drawRectangle({ x: left, y: y - 16, width: right - left, height: 17, color: PDFLib.rgb(0.86, 0.9, 0.95) });
-          page.drawText(safe(r.client || 'Sans client'), { x: left + 8, y: y - 12, size: 10, font: bold, color: navy });
+          page.drawText(safe((r.client || 'Sans client') + ' — commande ' + r.numero), { x: left + 8, y: y - 12, size: 10, font: bold, color: navy });
           y -= 20;
         }
-        const det = l ? stripHtmlToText(l.details || '').split('\n').filter(Boolean).flatMap(d => wrap(safe(d), font, 8.5, textW)) : [];
-        const qtxt = safe(achatLabel(r) + (r.q ? ' · ' + r.q : ''));
-        const h = 8 + 11 + tit.length * 12 + (ref ? 11 : 0) + det.length * 11;
+        const tailles = achatTailles(l && l.details);
+        const det = tailles.flatMap(t => wrap(safe(t), font, 9.5, textW));
+        const qtxt = achatPartiel(r) ? safe(achatLabel(r)) : '';
+        const h = Math.max(34, 8 + 11 + tit.length * 12 + det.length * 12);
         ensure(h);
         if(idx % 2 === 1) page.drawRectangle({ x: left, y: y - h + 4, width: right - left, height: h, color: light });
         let ly = y;
-        page.drawText(head, { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11;
+        page.drawText(safe(ref ? 'Réf : ' + ref : ''), { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11;
         tit.forEach(t => { page.drawText(t, { x: left + 8, y: ly - 10, size: 9.5, font: bold }); ly -= 12; });
-        if(ref){ page.drawText(safe('Réf : ' + ref), { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11; }
-        det.forEach(d => { page.drawText(d, { x: left + 8, y: ly - 10, size: 8.5, font, color: grey }); ly -= 11; });
+        det.forEach(d => { page.drawText(d, { x: left + 8, y: ly - 10, size: 9.5, font }); ly -= 12; });
         // Quantité du devis, à droite
         const qn = l && l.quantity != null ? String(l.quantity).replace('.', ',') + (l.unit ? ' ' + l.unit : '') : safe(r.q);
         page.drawText(safe(qn), { x: right - 8 - bold.widthOfTextAtSize(safe(qn), 10), y: y - 20, size: 10, font: bold });
@@ -6855,7 +6881,7 @@ function fxText(html){ return fxEsc(stripHtmlToText(html || '')); }
 // ---- Commande et devis liés à la facture ----
 const fxContractCache = {}, fxQuoteCache = {};
 function fxFindContract(inv){
-  return contracts.find(c => (inv.contract_id && (String(c.contractId) === String(inv.contract_id) || String(c.linkedContractId) === String(inv.contract_id)))
+  return contracts.find(c => (inv.contract_id && [c.contractId, c.linkedContractId, c.axonautContractId].some(x => x != null && String(x) === String(inv.contract_id)))
     || (Array.isArray(c.invoicesId) && c.invoicesId.map(String).includes(String(inv.id)))) || null;
 }
 // Infos manquantes (onglet Commande pas encore chargé, devis Axonaut) récupérées dans Axonaut.
@@ -7728,7 +7754,7 @@ function saveExpandedClients(){ try{ localStorage.setItem(DEVIS_EXPANDED_KEY, JS
 // pas via le champ personnalisé Etat (qui est rempli manuellement et peut être désynchronisé).
 function isContractInvoiced(contractId){
   if(!contractId || !contracts.length) return null;
-  const c = contracts.find(x => x.contractId === contractId);
+  const c = contracts.find(x => String(x.contractId) === String(contractId) || (x.axonautContractId && String(x.axonautContractId) === String(contractId)));
   return c ? c.invoicesId.length > 0 : null;
 }
 
@@ -8368,11 +8394,29 @@ async function clipboardFilesAsFiles(){
   }catch(e){}
   return out;
 }
+// Pièces jointes copiées (📋) dans le module Email : récupérées auprès du socle, collées une seule fois.
+function mailClipFiles(){
+  return new Promise(resolve => {
+    const id = 'ac' + Date.now() + Math.random().toString(36).slice(2, 6);
+    const done = files => { window.removeEventListener('message', on); clearTimeout(t); resolve(files); };
+    const on = e => { if(e.data && e.data.type === 'csb:attach-clip-data' && e.data.id === id) done(e.data.files || []); };
+    const t = setTimeout(() => done([]), 800);
+    window.addEventListener('message', on);
+    window.top.postMessage({ type: 'csb:attach-clip-get', id, take: true }, '*');
+  });
+}
+function mailClipToFile(a){
+  const bin = atob(a.contentBase64 || ''); const bytes = new Uint8Array(bin.length);
+  for(let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new File([bytes], a.filename || 'piece-jointe', { type: a.contentType || 'application/octet-stream' });
+}
 async function pasteFromClipboardToDoc(category, q, opts){
   const msg = document.getElementById((opts && opts.msgId) || 'docsUploadMsg');
   msg.style.color = 'var(--muted)';
   msg.textContent = 'Lecture du presse-papier…';
   try{
+    const mailFiles = (await mailClipFiles()).map(mailClipToFile);
+    if(mailFiles.length){ await uploadDevisDocuments(mailFiles, category, q, opts); return; }
     const files = await clipboardFilesAsFiles();
     if(files.length){ await uploadDevisDocuments(files, category, q, opts); return; }
     const items = await navigator.clipboard.read();

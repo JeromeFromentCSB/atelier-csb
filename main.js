@@ -270,6 +270,14 @@ app.on('browser-window-created', (_e, w) => {
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return; // deuxième lancement : la fenêtre s'ouvre dans le premier programme
+  // Dossiers Fabrication / Demande de prix (API File System Access) : l'autorisation accordée une fois
+  // est conservée d'un lancement à l'autre, sans redemander tant que le dossier ne change pas.
+  try {
+    const ses = require('electron').session.defaultSession;
+    // Comportement d'origine d'Electron conservé (tout autorisé), 'fileSystem' compris.
+    ses.setPermissionCheckHandler(() => true);
+    ses.setPermissionRequestHandler((_wc, _permission, cb) => cb(true));
+  } catch (e) { /* on garde le comportement par défaut */ }
   createWindow();
 
   app.on('activate', () => {
@@ -700,6 +708,20 @@ ipcMain.handle('csb:pick-paths', async (event, kind) => {
   const properties = kind === 'folders' ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections'];
   const res = await dialog.showOpenDialog(win, { properties });
   return res.canceled ? [] : res.filePaths;
+});
+// Pièce jointe copiée (📋) dans le module Mail : stockée sur disque pour pouvoir être collée depuis
+// une AUTRE instance de l'application (mails et devis lancés séparément).
+const ATTACH_CLIP_FILE = require('path').join(require('os').tmpdir(), 'csb-attach-clip.json');
+ipcMain.handle('csb:attach-clip-set', (_e, files) => {
+  try { require('fs').writeFileSync(ATTACH_CLIP_FILE, JSON.stringify({ at: Date.now(), files: files || [] })); return true; }
+  catch (e) { return false; }
+});
+ipcMain.handle('csb:attach-clip-get', (_e, take) => {
+  try {
+    const d = JSON.parse(require('fs').readFileSync(ATTACH_CLIP_FILE, 'utf8'));
+    if (take) { try { require('fs').unlinkSync(ATTACH_CLIP_FILE); } catch (e) {} }
+    return Date.now() - d.at < 15 * 60 * 1000 ? d.files : [];
+  } catch (e) { return []; }
 });
 // Presse-papier pour les boutons « 📋 Coller » des documents : fichiers copiés dans l'Explorateur
 // (Ctrl+C) ou image copiée (WhatsApp, capture d'écran…) — le navigateur ne sait pas lire les fichiers.
@@ -1292,7 +1314,8 @@ ipcMain.handle('csb:email-get-message-light', async (_event, { uid, mailbox, mar
 });
 ipcMain.handle('csb:email-get-attachment', async (_event, { uid, mailbox, part }) => {
   return withImapRead(mailbox, 120000, async (client) => {
-    const r = await client.download(String(uid), String(part), { uid: true });
+    // morceaux de 1 Mo au lieu de 64 Ko : beaucoup moins d'allers-retours avec le serveur
+    const r = await client.download(String(uid), String(part), { uid: true, chunkSize: 1024 * 1024 });
     if (!r || !r.content) throw new Error('Pièce jointe introuvable.');
     return (await streamToBuffer(r.content)).toString('base64');
   });

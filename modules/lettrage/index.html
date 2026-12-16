@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lettrage DST</title>
+<style>
+  *{ box-sizing:border-box; }
+  body{ margin:0; padding:22px 26px; font-family:'Segoe UI',system-ui,sans-serif; background:#f6f5f2; color:#22252b; }
+  h1{ margin:0 0 16px; font-size:1.25rem; }
+  .card{ background:#fff; border:1px solid #e2dfd8; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  label{ display:block; font-size:.8rem; color:#6b6f78; margin-bottom:4px; }
+  input[type=text], input[type=number], textarea{ border:1px solid #d6d2c9; border-radius:8px; padding:8px 10px; font:inherit; width:100%; }
+  textarea{ font-size:1.2rem; text-transform:uppercase; resize:vertical; }
+  .row{ display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:10px; }
+  .row > div{ flex:1; min-width:140px; }
+  button{ border:0; border-radius:8px; padding:9px 16px; font:inherit; font-weight:600; cursor:pointer; background:#1c3861; color:#fff; }
+  button.ghost{ background:#ebe8e1; color:#22252b; }
+  button:disabled{ opacity:.45; cursor:default; }
+  .msg{ font-size:.85rem; margin-top:8px; color:#6b6f78; }
+  .msg.err{ color:#b3453a; } input.auto{ color:#8a8f98; }
+  canvas{ width:100%; height:300px; display:block; }
+</style>
+</head>
+<body>
+<h1>🔤 Lettrage DST</h1>
+
+<div class="card">
+  <label>Programme alphabet (.DST) — les lettres doivent être rangées de gauche à droite</label>
+  <button class="ghost" id="pickBtn">📂 Choisir le programme</button>
+  <input type="file" id="file" accept=".dst" hidden>
+  <div class="row"><div>
+    <label>Caractères contenus dans le programme, dans l'ordre</label>
+    <input type="text" id="chars" value="ABCDEFGHIJKLMNOPQRSTUVWXYZ">
+  </div></div>
+  <div class="msg" id="alphaMsg">Aucun programme chargé.</div>
+</div>
+
+<div class="card">
+  <label>Texte à broder (une ligne par rangée)</label>
+  <textarea id="text" rows="2" placeholder="VOTRE TEXTE"></textarea>
+  <div class="row">
+    <div><label>Hauteur des lettres (mm)</label><input type="number" id="letterH" step="1" min="5" placeholder="—"></div>
+    <div><label>Longueur de la zone (mm)</label><input type="number" id="zoneW" step="5" min="0" placeholder="libre"></div>
+    <div><label>Hauteur de la zone (mm)</label><input type="number" id="zoneH" step="5" min="0" placeholder="libre"></div>
+    <div><label><input type="checkbox" id="fill"> Étirer le texte sur toute la longueur</label></div>
+  </div>
+  <div class="row">
+    <div><label>Espace entre les lettres (mm)</label><input type="number" id="gap" step="0.5" value="4"></div>
+    <div><label>Espace entre les mots (mm)</label><input type="number" id="space" step="1" value="18"></div>
+    <div><label>Espace entre les lignes (mm)</label><input type="number" id="lineGap" step="1" value="15"></div>
+    <div><label>Nom du fichier</label><input type="text" id="name" placeholder="(d'après le texte)"></div>
+  </div>
+</div>
+
+<div class="card">
+  <canvas id="cv"></canvas>
+  <div class="msg" id="info"></div>
+  <div class="msg">Les espaces ci-dessus sont donnés pour la taille d'origine ; ils suivent la hauteur des lettres. Le texte est réduit s'il dépasse la zone.</div>
+  <div class="row"><button id="save" disabled>⭳ Enregistrer le .DST</button></div>
+</div>
+
+<script src="../../src/shared/embroidery-codec.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let alphaBytes = null, alphaName = '', alpha = null, result = null;
+
+// ---------- Le programme choisi est mémorisé sur ce poste ----------
+function idb(){
+  return new Promise((ok, ko) => {
+    const r = indexedDB.open('csb_lettrage', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => ok(r.result); r.onerror = () => ko(r.error);
+  });
+}
+async function idbSet(v){ const db = await idb(); db.transaction('kv', 'readwrite').objectStore('kv').put(v, 'alpha'); }
+async function idbGet(){
+  const db = await idb();
+  return new Promise(ok => { const r = db.transaction('kv').objectStore('kv').get('alpha'); r.onsuccess = () => ok(r.result || null); r.onerror = () => ok(null); });
+}
+
+// ---------- Découpage de l'alphabet en lettres ----------
+// Une lettre = une suite de points ; la suivante commence après un changement de couleur ou au moins
+// 3 sauts d'affilée. Les morceaux qui se chevauchent horizontalement (accent, point) sont réunis.
+function splitLetters(stitches){
+  const groups = [];
+  let g = null, jumps = 0;
+  stitches.forEach((s, i) => {
+    if(s.type === STITCH){
+      if(!g || jumps >= 3){ g = { from: i, to: i, minx: s.x, maxx: s.x, miny: s.y, maxy: s.y }; groups.push(g); }
+      jumps = 0; g.to = i;
+      g.minx = Math.min(g.minx, s.x); g.maxx = Math.max(g.maxx, s.x);
+      g.miny = Math.min(g.miny, s.y); g.maxy = Math.max(g.maxy, s.y);
+    }else if(s.type === JUMP) jumps++;
+    else if(s.type === COLOR) jumps = 3;
+  });
+  const merged = [];
+  groups.forEach(x => {
+    const p = merged[merged.length - 1];
+    const overlap = p ? Math.min(p.maxx, x.maxx) - Math.max(p.minx, x.minx) : 0;
+    if(p && overlap > 0.5 * Math.min(p.maxx - p.minx, x.maxx - x.minx)){
+      p.to = x.to; p.minx = Math.min(p.minx, x.minx); p.maxx = Math.max(p.maxx, x.maxx);
+      p.miny = Math.min(p.miny, x.miny); p.maxy = Math.max(p.maxy, x.maxy);
+    }else merged.push(x);
+  });
+  return merged;
+}
+const median = a => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : 0;
+
+const PRESETS = {
+  26: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+  36: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+  39: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'.",
+};
+function readAlphabet(){
+  alpha = null;
+  const msg = $('alphaMsg');
+  msg.className = 'msg';
+  if(!alphaBytes){ msg.textContent = 'Aucun programme chargé.'; return; }
+  try{
+    const st = decodeDst(alphaBytes).stitches;
+    // rangées de l'alphabet (de haut en bas), puis lettres de gauche à droite dans chaque rangée
+    const rows = [];
+    splitLetters(st).forEach(l => {
+      let r = rows.find(r => Math.min(r.maxy, l.maxy) > Math.max(r.miny, l.miny));
+      if(!r){ r = { miny: l.miny, maxy: l.maxy, list: [] }; rows.push(r); }
+      r.miny = Math.min(r.miny, l.miny); r.maxy = Math.max(r.maxy, l.maxy); r.list.push(l);
+    });
+    rows.sort((a, b) => b.maxy - a.maxy);
+    rows.forEach(r => { r.list.sort((a, b) => a.minx - b.minx); r.base = median(r.list.map(l => l.miny)); r.list.forEach(l => { l.base = r.base; }); });
+    const letters = rows.flatMap(r => r.list);
+    if(!letters.length) throw new Error('aucun point dans ce fichier');
+    // jeux de caractères habituels, reconnus au nombre de lettres trouvées
+    let chars = [...$('chars').value.toUpperCase().replace(/\s/g, '')];
+    if(letters.length !== chars.length && PRESETS[letters.length]){ $('chars').value = PRESETS[letters.length]; chars = [...PRESETS[letters.length]]; }
+    if(letters.length !== chars.length) throw new Error(`${letters.length} lettres trouvées dans le programme, mais ${chars.length} caractères indiqués`);
+    const capH = median(letters.map(l => l.maxy - l.base));
+    const glyphs = new Map();
+    letters.forEach((l, k) => glyphs.set(chars[k], {
+      width: l.maxx - l.minx,
+      records: st.slice(l.from, l.to + 1).filter(s => s.type === STITCH || s.type === JUMP)
+        .map(s => ({ x: s.x - l.minx, y: s.y - l.base, type: s.type })),
+    }));
+    alpha = { glyphs, capH };
+    msg.textContent = `✔ ${alphaName} — ${letters.length} lettres, hauteur ${(capH / 10).toFixed(1)} mm (taille d'origine conservée).`;
+  }catch(e){
+    msg.className = 'msg err';
+    msg.textContent = `${alphaName} : ${e.message}.`;
+  }
+}
+
+// ---------- Changement de taille ----------
+// Le satin (points en zigzag) est recalculé pour garder la même densité : on ajoute ou retire des
+// allers-retours au lieu de seulement les écarter. Les points devenus trop longs sont découpés.
+const MAX_STITCH = 120; // 12 mm
+function resize(records, sx, sy){
+  const sc = p => ({ x: p.x * sx, y: p.y * sy, type: p.type });
+  const vec = i => ({ x: records[i + 1].x - records[i].x, y: records[i + 1].y - records[i].y });
+  const zigzag = i => { // les segments i et i+1 font un aller-retour
+    if(i + 2 >= records.length || records[i + 1].type !== STITCH || records[i + 2].type !== STITCH) return false;
+    const a = vec(i), b = vec(i + 1), la = Math.hypot(a.x, a.y), lb = Math.hypot(b.x, b.y);
+    return la >= 12 && lb >= 12 && (a.x * b.x + a.y * b.y) / (la * lb) < -0.6;
+  };
+  const out = [];
+  let i = 0;
+  while(i < records.length){
+    let j = i;
+    while(zigzag(j)) j++;
+    const last = j + 1; // dernier point du zigzag commencé en i
+    if(j - i >= 5){
+      const run = records.slice(i, last + 1);
+      const rails = [run.filter((_, k) => k % 2 === 0), run.filter((_, k) => k % 2 === 1)];
+      // facteur d'étirement dans le sens d'avancement de la colonne
+      let before = 0, after = 0;
+      for(let k = 1; k < rails[0].length; k++){
+        const dx = rails[0][k].x - rails[0][k - 1].x, dy = rails[0][k].y - rails[0][k - 1].y;
+        before += Math.hypot(dx, dy); after += Math.hypot(dx * sx, dy * sy);
+      }
+      const f = before ? after / before : 1;
+      const count = Math.max(4, Math.round(run.length * f));
+      const n = count + ((count - run.length) % 2 ? 1 : 0); // même parité : on finit du même côté
+      const at = (rail, t) => {
+        const pos = t * (rail.length - 1), k = Math.min(Math.floor(pos), rail.length - 2), u = pos - k;
+        return { x: rail[k].x + (rail[k + 1].x - rail[k].x) * u, y: rail[k].y + (rail[k + 1].y - rail[k].y) * u };
+      };
+      for(let k = 0; k < n; k++){
+        const side = k % 2, len = Math.ceil((n - side) / 2);
+        const p = at(rails[side], len > 1 ? Math.floor(k / 2) / (len - 1) : 0);
+        out.push(sc({ x: p.x, y: p.y, type: k ? STITCH : run[0].type }));
+      }
+      i = last + 1;
+    }else{ out.push(sc(records[i])); i++; }
+  }
+  const final = [];
+  out.forEach((p, k) => {
+    const q = out[k - 1];
+    if(q && p.type === STITCH){
+      const n = Math.ceil(Math.hypot(p.x - q.x, p.y - q.y) / MAX_STITCH);
+      for(let m = 1; m < n; m++) final.push({ x: Math.round(q.x + (p.x - q.x) * m / n), y: Math.round(q.y + (p.y - q.y) * m / n), type: STITCH });
+    }
+    final.push({ x: Math.round(p.x), y: Math.round(p.y), type: p.type });
+  });
+  return final;
+}
+
+// Champs de taille : ce que l'utilisateur a saisi est gardé à part (dataset.want) ; le champ affiche
+// la valeur réellement obtenue (en gris quand elle est calculée).
+const wanted = id => Math.max(0, parseFloat($(id).dataset.want) || 0) * 10;
+function showCurrent(letter, width, height){
+  [['letterH', letter || (alpha && alpha.capH), true], ['zoneW', width, false], ['zoneH', height, false]].forEach(([id, v, always]) => {
+    const el = $(id), want = el.dataset.want || '';
+    if(document.activeElement === el) return;
+    const auto = always || !want;
+    el.value = auto ? (v ? String(Math.round(v) / 10) : '') : want;
+    el.classList.toggle('auto', !want);
+  });
+}
+// ---------- Composition du texte ----------
+function compose(){
+  result = null;
+  const info = $('info');
+  info.className = 'msg'; info.textContent = '';
+  showCurrent();
+  const text = $('text').value.toUpperCase().replace(/\r/g, '').replace(/[’‘´`]/g, "'").replace(/[–—]/g, '-');
+  if(!alpha || !text.trim()){ draw(); return; }
+  const gap = (parseFloat($('gap').value) || 0) * 10, space = (parseFloat($('space').value) || 0) * 10;
+  const step = alpha.capH + (parseFloat($('lineGap').value) || 0) * 10;
+  const missing = new Set(), unaccented = new Set();
+  const lines = text.split('\n').filter(l => l.trim()).map(line => {
+    const items = []; let x = 0, pending = false;
+    for(const c of line.trim()){
+      if(/\s/.test(c)){ x += space - gap; continue; }
+      let g = alpha.glyphs.get(c);
+      if(!g){
+        const plain = c.normalize('NFD').replace(/[̀-ͯ]/g, '');
+        g = alpha.glyphs.get(plain);
+        if(g) unaccented.add(c); else { missing.add(c); continue; }
+      }
+      items.push({ g, x }); x += g.width + gap;
+    }
+    return { items, width: x - gap };
+  });
+  if(missing.size){
+    info.className = 'msg err';
+    info.textContent = 'Caractères absents du programme : ' + [...missing].join(' ') + ' — retirez-les ou choisissez un programme qui les contient.';
+    draw(); return;
+  }
+  // blocs centrés les uns sous les autres, puis l'ensemble centré sur l'origine
+  const placed = [];
+  lines.forEach((l, n) => l.items.forEach(it => placed.push(it.g.records.map(r => ({ x: Math.round(r.x + it.x - l.width / 2), y: r.y - n * step, type: r.type })))));
+  if(!placed.length){ draw(); return; }
+  let miny = Infinity, maxy = -Infinity, minx = Infinity, maxx = -Infinity;
+  placed.forEach(g => g.forEach(r => { miny = Math.min(miny, r.y); maxy = Math.max(maxy, r.y); minx = Math.min(minx, r.x); maxx = Math.max(maxx, r.x); }));
+  const cx = Math.round((minx + maxx) / 2), cy = Math.round((miny + maxy) / 2);
+  // taille : hauteur de lettre demandée, puis réduction si le texte dépasse la zone
+  const val = wanted;
+  const w0 = maxx - minx || 1, h0 = maxy - miny || 1;
+  const zoneW = val('zoneW'), zoneH = val('zoneH');
+  // le champ saisi en dernier fixe la taille, tout le reste suit en proportion
+  const letterH = val('letterH'), fill = $('fill').checked;
+  const k0 = letterH ? letterH / alpha.capH : zoneH ? zoneH / h0 : (zoneW && !fill) ? zoneW / w0 : 1;
+  const sx = zoneW && $('fill').checked ? zoneW / w0 : k0, sy = k0;
+  const sized = placed.map(g => resize(g.map(r => ({ x: r.x - cx, y: r.y - cy, type: r.type })), sx, sy));
+  const out = [];
+  let last = { x: 0, y: 0 };
+  sized.forEach((g, k) => {
+    const first = g[0];
+    if(k){ // coupe-fil entre deux lettres : 3 petits sauts
+      out.push({ x: last.x + 4, y: last.y, type: JUMP }, { x: last.x + 8, y: last.y, type: JUMP }, { x: last.x, y: last.y, type: JUMP });
+    }
+    out.push({ x: first.x, y: first.y, type: JUMP });
+    g.forEach(r => out.push(r));
+    last = out[out.length - 1];
+  });
+  out.push({ x: last.x + 4, y: last.y, type: JUMP }, { x: last.x + 8, y: last.y, type: JUMP }, { x: last.x, y: last.y, type: JUMP }, { x: 0, y: 0, type: JUMP });
+  result = out;
+  showCurrent(alpha.capH * sy, w0 * sx, h0 * sy);
+  const warn = [];
+  if(Math.min(sx, sy) < 0.4 || Math.max(sx, sy) > 1.6 || sx / sy < 0.7 || sx / sy > 1.4) warn.push('taille ou proportions très différentes de l\'origine : faites un essai de broderie');
+  info.textContent = `${(w0 * sx / 10).toFixed(1)} × ${(h0 * sy / 10).toFixed(1)} mm — lettres de ${(alpha.capH * sy / 10).toFixed(1)} mm — ${out.filter(r => r.type === STITCH).length} points`
+    + (warn.length ? ' — ' + warn.join(' ; ') : '')
+    + (unaccented.size ? ` — accent ignoré sur : ${[...unaccented].join(' ')}` : '');
+  draw();
+}
+
+function draw(){
+  const cv = $('cv'), w = cv.clientWidth || 800, h = cv.clientHeight || 300, dpr = window.devicePixelRatio || 1;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  $('save').disabled = !result;
+  if(!result) return;
+  const pts = result.filter(r => r.type === STITCH);
+  let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
+  pts.forEach(p => { minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x); miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y); });
+  const zw = wanted('zoneW'), zh = wanted('zoneH');
+  const scale = Math.min((w - 20) / Math.max(maxx - minx, zw, 1), (h - 20) / Math.max(maxy - miny, zh, 1), 1.2);
+  const ox = w / 2 - (minx + maxx) / 2 * scale, oy = h / 2 + (miny + maxy) / 2 * scale;
+  if(zw || zh){
+    const rw = (zw || maxx - minx) * scale, rh = (zh || maxy - miny) * scale;
+    ctx.strokeStyle = '#b3453a'; ctx.lineWidth = 1; ctx.setLineDash([6, 4]);
+    ctx.strokeRect((w - rw) / 2, (h - rh) / 2, rw, rh); ctx.setLineDash([]);
+  }
+  ctx.strokeStyle = '#1c3861'; ctx.lineWidth = .6;
+  ctx.beginPath();
+  result.forEach(r => { const x = ox + r.x * scale, y = oy - r.y * scale; if(r.type === STITCH) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+  ctx.stroke();
+}
+
+function fileName(){
+  const raw = ($('name').value || $('text').value).toUpperCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\.DST$/, '');
+  return raw.replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40) || 'LETTRAGE';
+}
+
+$('pickBtn').addEventListener('click', () => $('file').click());
+$('file').addEventListener('change', async () => {
+  const f = $('file').files[0];
+  if(!f) return;
+  alphaBytes = new Uint8Array(await f.arrayBuffer()); alphaName = f.name;
+  $('file').value = '';
+  readAlphabet(); compose();
+  if(alpha) idbSet({ bytes: alphaBytes, name: alphaName, chars: $('chars').value }).catch(() => {});
+});
+$('chars').addEventListener('change', () => {
+  readAlphabet(); compose();
+  if(alpha) idbSet({ bytes: alphaBytes, name: alphaName, chars: $('chars').value }).catch(() => {});
+});
+['text', 'gap', 'space', 'lineGap', 'fill'].forEach(id => $(id).addEventListener('input', compose));
+['letterH', 'zoneW', 'zoneH'].forEach(id => {
+  $(id).addEventListener('input', () => {
+    // la dernière valeur saisie commande : les autres champs sont recalculés
+    ['letterH', 'zoneW', 'zoneH'].forEach(o => {
+      if(o !== id && !($('fill').checked && (id === 'zoneW' || o === 'zoneW'))) $(o).dataset.want = '';
+    });
+    $(id).dataset.want = $(id).value; $(id).classList.remove('auto'); compose();
+  });
+  $(id).addEventListener('blur', compose); // en quittant le champ, il affiche la valeur obtenue
+});
+window.addEventListener('resize', draw);
+$('save').addEventListener('click', () => {
+  if(!result) return;
+  const name = fileName();
+  const url = URL.createObjectURL(new Blob([encodeDst(result, { name })], { type: 'application/octet-stream' }));
+  const a = document.createElement('a');
+  a.href = url; a.download = name + '.DST';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+});
+idbGet().then(v => {
+  if(!v) return;
+  alphaBytes = v.bytes; alphaName = v.name; if(v.chars) $('chars').value = v.chars;
+  readAlphabet(); compose();
+}).catch(() => {});
+</script>
+</body>
+</html>

@@ -2,6 +2,13 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.83', items: [
+    "Nouveau module Lettrage DST : un texte composé avec les lettres d'un programme alphabet, hauteur et zone réglables",
+    "Devis : le numéro vient d'Axonaut ; le devis y est créé et mis à jour, puis la commande et la facture liées sont créées à la facturation",
+    "Achats Textiles : regroupement par fournisseur, client et commande, avec les seules tailles (une par ligne)",
+    "Mail : propositions d'adresses à la saisie, pièces jointes plus rapides à ouvrir, copier/coller vers un devis entre deux fenêtres",
+    "Dossiers Fabrication / Demande de prix : autorisation conservée d'un lancement à l'autre",
+  ]},
   { v: '0.2.82', items: [
     "Devis : les lignes se déplacent à la souris (poignée ⠿)",
     "Mail : correction du copier/coller d'une pièce jointe vers un devis",

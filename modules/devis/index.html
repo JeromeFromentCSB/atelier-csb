@@ -772,7 +772,7 @@ function duplicateCurrent(){
   });
   delete copy.facture; delete copy.suivi; delete copy.envois; delete copy.acceptedOnline; delete copy.facturationEnCours;
   delete copy.commande; delete copy.acceptedVersion; delete copy.attenteRevalidation; copy.version = 1;
-  delete copy.linkedContractId; delete copy.axonautQuotationId; delete copy.axonautOrderName; delete copy.axonautImport;
+  delete copy.axonautDoc; delete copy.linkedContractId; delete copy.axonautQuotationId; delete copy.axonautOrderName; delete copy.axonautImport;
   openDraft(copy, null, '');
   changed();
 }
@@ -792,30 +792,20 @@ async function numeroExists(numero){
   if(!res.ok) throw new Error('PocketBase HTTP ' + res.status);
   return ((await res.json()).totalItems || 0) > 0;
 }
-// Réserve le prochain numéro libre (relit le compteur partagé juste avant, pour limiter le risque
-// que deux postes prennent le même) et le fixe sur le devis ouvert.
+// Le numéro vient d'Axonaut : à la première sortie du brouillon (envoi ou validation en commande),
+// le devis est créé dans Axonaut avec ses lignes et prend le numéro qu'Axonaut lui donne. Les devis
+// faits directement dans Axonaut et ceux de l'appli suivent ainsi la même suite.
 async function assignNumber(){
   if(current.numero) return true;
-  await loadModuleSettings();
-  let n = parseInt(moduleSettings.nextNumber, 10);
-  if(!n){
-    alert("La numérotation n'est pas encore réglée : indique le prochain numéro (la suite du dernier devis Axonaut) dans « ⚙︎ Réglages du module ».");
-    openSettings();
-    return false;
+  if(!current.axonautDoc){
+    const pb = validationProblems(current);
+    if(pb.length){ alert('Avant de créer le devis dans Axonaut : ' + pb.join(', ') + '.'); return false; }
+    await createAxonautQuote(current);
   }
-  let numero = formatNumero(moduleSettings.numFormat, n);
-  let guard = 0;
-  while(await numeroExists(numero)){
-    n++; numero = formatNumero(moduleSettings.numFormat, n);
-    if(++guard > 500) throw new Error('impossible de trouver un numéro libre');
-  }
-  moduleSettings.nextNumber = n + 1;
-  await saveSharedSetting(MODULE_SETTINGS_KEY, moduleSettings);
-  current.numero = numero;
-  addHisto('Numéro attribué : ' + numero);
+  current.numero = current.axonautDoc.numero;
+  addHisto('Devis créé dans Axonaut — numéro ' + current.numero);
   return true;
-}
-function addHisto(action){
+}function addHisto(action){
   current.historique = current.historique || [];
   current.historique.push({ date: new Date().toISOString(), user: userName(), action });
 }
@@ -880,6 +870,8 @@ async function setStatut(next, action){
   try{
     if(next !== 'brouillon' && next !== 'annule' && !current.numero){
       if(!(await assignNumber())) return;
+    }else if(['envoye', 'accepte'].includes(next) && current.axonautDoc && !current.axonautDoc.contractId){
+      try{ await syncAxonautQuote(current, current, {}); }catch(e){ console.warn('Devis Axonaut non mis à jour', e); }
     }
     if(current.statut === 'accepte' && !['accepte', 'facture'].includes(next)){
       delete current.commande; delete current.acceptedVersion; delete current.attenteRevalidation;
@@ -1080,7 +1072,7 @@ function axStatut(q, invoicedContracts){
   return q.sent_date ? 'envoye' : 'brouillon';
 }
 function axBuildEntries(quotes, invoicedContracts){
-  const taken = new Set(drafts.map(x => x.draft.axonautQuotationId).filter(Boolean).map(String));
+  const taken = new Set(drafts.flatMap(x => [x.draft.axonautQuotationId, x.draft.axonautDoc && x.draft.axonautDoc.quotationId]).filter(Boolean).map(String));
   axEntries = quotes.filter(q => !taken.has(String(q.id))).map(q => ({
     ax: true, q,
     draft: {
@@ -1269,7 +1261,7 @@ async function axTakeOver(qid){
     const orderName = contract ? (contract.name || '#' + contract.id) : '';
     if(!confirm(contract
       ? `Reprendre la commande ${orderName} (devis ${q.number}) dans le module ?\n\nLe devis y sera modifiable ; photos, documents, programmes, commentaire et colis de la commande restent attachés.\nLe devis et la commande d'origine restent inchangés dans Axonaut.`
-      : `Reprendre le devis ${q.number} dans le module ?\n\nIl y sera géré et modifiable ; le devis d'origine reste inchangé dans Axonaut.`)) return;
+      : `Reprendre le devis ${q.number} dans le module ?\n\nIl y sera géré et modifiable ; les modifications validées seront reportées sur ce devis dans Axonaut.`)) return;
     const user = userName(), now = new Date().toISOString();
     const at = moduleSettings.atelier || {};
     const lines = axLinesToModule(q);
@@ -1284,6 +1276,8 @@ async function axTakeOver(qid){
       lines, axonautQuotationId: q.id,
       axonautImport: { at: now, by: user, quoteNumber: q.number || '', totalHt: q.pre_tax_amount, totalTtc: q.total_amount, orderName }
     };
+    // Devis encore en attente : c'est lui qui sera mis à jour puis accepté à la facturation (pas de doublon).
+    if(!contract && q.status !== 'refused') data.axonautDoc = { quotationId: q.id, numero: q.number || '', version: 1 };
     if(contract){
       const dl = axDelivery(contract);
       Object.assign(data, {
@@ -1627,6 +1621,9 @@ async function validateEdit(){
   try{ await saveCurrent(); }
   catch(e){ alert("Échec de l'enregistrement : " + e.message); return; }
   renderEditor();
+  if(contentChanged && current.axonautDoc && !current.axonautDoc.contractId){
+    syncAxonautQuote(current, current, {}).then(ok => ok && saveCurrent()).catch(e => alert("Le devis est modifié ici mais pas dans Axonaut : " + e.message + "\n\n(S'il y a été accepté, signé ou facturé, il n'est plus modifiable là-bas : la facture reprendra les lignes de l'appli.)"));
+  }
   if(contentChanged) openAfterEditModal(summary);
 }
 function openAfterEditModal(summary){
@@ -2791,7 +2788,60 @@ function buildInvoicePayload(d, opts){
   }
   return payload;
 }
-// ---------- Facturation partielle ----------
+// ---------- Devis + commande dans Axonaut ----------
+// Devis : créé dans Axonaut à la première sortie du brouillon (il donne son numéro) et mis à jour à
+// chaque modification validée tant qu'il n'est pas accepté. Commande : créée seulement à la
+// facturation (le devis Axonaut est alors accepté, ce qui crée la commande) ; la facture s'y rattache.
+function buildQuotePayload(view, opts, patch){
+  const inv = buildInvoicePayload(view, opts);
+  const p = { products: inv.products };
+  if(!patch) p.company_id = inv.company_id;
+  ['company_address_id', 'theme_id', 'payment_terms', 'mandatory_mentions'].forEach(k => { if(inv[k]) p[k] = inv[k]; });
+  const disc = inv.global_discount_percent || inv.global_discount_flat || 0;
+  if(disc){ p.global_discount_amount = disc; p.global_discount_unit_is_percent = !!inv.global_discount_percent; }
+  else if(patch) p.global_discount_amount = 0;
+  return p;
+}
+async function createAxonautQuote(d, view, opts){
+  await loadModuleSettings();
+  const payload = buildQuotePayload(view || d, opts || {}, false);
+  if(d.numero) payload.comments = 'Devis ' + d.numero; // ancien devis : son numéro d'origine reste visible dans Axonaut
+  let q = await axonaut('/quotations', 'POST', payload);
+  if(!q || !q.id) throw new Error("devis Axonaut : réponse inattendue");
+  if(!q.number){ try{ q = (await axonaut('/quotations/' + q.id)) || q; }catch(e){} }
+  if(!q.number) throw new Error("Axonaut n'a pas donné de numéro au devis");
+  d.axonautDoc = { quotationId: q.id, numero: q.number, version: (view || d).version || 1 };
+}
+// Met à jour les lignes du devis Axonaut (impossible une fois accepté, refusé, signé ou facturé).
+async function syncAxonautQuote(d, view, opts){
+  const doc = d.axonautDoc;
+  if(!doc || doc.contractId) return false;
+  await axonaut('/quotations/' + doc.quotationId, 'PATCH', buildQuotePayload(view || d, opts || {}, true));
+  doc.version = (view || d).version || 1;
+  return true;
+}
+async function ensureAxonautOrder(d, ovFull, opts){
+  if(d.linkedContractId) return Number(d.linkedContractId); // commande Axonaut reprise : elle existe déjà
+  // devis repris d'Axonaut avant ce mode de fonctionnement : on réutilise le devis d'origine
+  if(!d.axonautDoc && d.axonautQuotationId){
+    const q0 = await axonaut('/quotations/' + d.axonautQuotationId);
+    if(q0 && q0.status !== 'refused') d.axonautDoc = { quotationId: q0.id, numero: q0.number || '', version: 1 };
+  }
+  if(!d.axonautDoc){ await createAxonautQuote(d, ovFull, opts); await saveCurrent(); } // devis plus ancien que ce mode de fonctionnement
+  const doc = d.axonautDoc;
+  if(!doc.contractId){
+    let q = await axonaut('/quotations/' + doc.quotationId);
+    if(!q || !q.contract_id){
+      await syncAxonautQuote(d, ovFull, opts); // lignes de la commande (version validée, TVA de la facture)
+      q = await axonaut('/quotations/' + doc.quotationId + '/accepted', 'PATCH');
+      if(!q || !q.contract_id) q = await axonaut('/quotations/' + doc.quotationId);
+    }
+    if(!q || !q.contract_id) throw new Error("commande Axonaut non créée pour le devis " + (doc.numero || doc.quotationId));
+    doc.contractId = q.contract_id;
+    await saveCurrent();
+  }
+  return Number(doc.contractId);
+}// ---------- Facturation partielle ----------
 // Chaque facture partielle garde les quantités facturées par ligne de la commande ({ i, name, qte }).
 // La ligne est retrouvée par sa position et sa désignation (ou sa seule désignation si la commande a
 // été mise à jour depuis). Quand tout est facturé, le devis passe à « Facturé ».
@@ -2943,6 +2993,7 @@ async function invoiceInAxonaut(qtyMap){
     : hadPartials
       ? `Créer la facture du RESTE dans Axonaut pour « ${d.client.name} » ?\n\nDevis ${d.numero} — ${eur(t.ht)} HT / ${eur(t.ttc)} TTC.\n\nTout sera alors facturé et le devis ne sera plus modifiable.`
       : `Créer la facture dans Axonaut pour « ${d.client.name} » ?\n\nDevis ${d.numero} — ${eur(t.ht)} HT / ${eur(t.ttc)} TTC.\n\nLa facture sera définitive dans Axonaut et le devis ne sera plus modifiable.`;
+  if(!d.linkedContractId && !(d.axonautDoc && d.axonautDoc.contractId)) msg += '\n\nLa commande sera créée dans Axonaut à partir du devis ' + ((d.axonautDoc && d.axonautDoc.numero) || d.numero || '') + ' (mis à jour avec ces lignes), puis liée à la facture.';
   if(freeLines && !moduleSettings.genericProductId){
     msg += `\n\n⚠ ${freeLines} ligne(s) libre(s) : Axonaut va créer un NOUVEAU PRODUIT pour chacune. Pour l'éviter, choisis un produit générique dans « ⚙︎ Réglages du module ».`;
   }
@@ -2970,7 +3021,10 @@ async function invoiceInAxonaut(qtyMap){
   try{
     d.facturationEnCours = new Date().toISOString();
     await saveCurrent();
-    const created = await axonaut('/invoices', 'POST', buildInvoicePayload(ov, vatOpts));
+    const contractId = await ensureAxonautOrder(d, ovFull, vatOpts);
+    const payload = buildInvoicePayload(ov, vatOpts);
+    payload.contract_id = contractId;
+    const created = await axonaut('/invoices', 'POST', payload);
     if(!created || !created.id) throw new Error("réponse d'Axonaut inattendue");
     let inv = created;
     try{ inv = (await axonaut('/invoices/' + created.id)) || created; }catch(e){}
@@ -2984,7 +3038,7 @@ async function invoiceInAxonaut(qtyMap){
     if(isFinal){
       d.facture = fact;
       d.statut = 'facture';
-      addHisto((hadPartials ? 'Reste facturé dans Axonaut' : 'Facturé dans Axonaut') + (fact.numero ? ' — facture ' + fact.numero : '') + vatTxt);
+      addHisto((hadPartials ? 'Reste facturé dans Axonaut' : 'Facturé dans Axonaut') + (fact.numero ? ' — facture ' + fact.numero : '') + (d.axonautDoc && d.axonautDoc.numero ? ' (devis Axonaut ' + d.axonautDoc.numero + ')' : '') + vatTxt);
     }else{
       addHisto('Facture partielle dans Axonaut' + (fact.numero ? ' — facture ' + fact.numero : '') + ' : ' + fact.lignes.map(x => x.qte + ' × ' + x.name).join(', ') + vatTxt);
     }

@@ -61,6 +61,8 @@
     ] },
     { id: 'recherche_editeur', label: 'Recherche / Éditeur', icon: '🔎', path: '../../modules/recherche_editeur/index.html', perms: [] },
     { id: 'simulateur', label: 'Simulateur', icon: '👕', path: '../../modules/simulateur/index.html', perms: [] },
+    // Lettrage : recompose un texte avec les lettres d'un programme alphabet .DST.
+    { id: 'lettrage', label: 'Lettrage DST', icon: '🔤', path: '../../modules/lettrage/index.html', perms: [] },
     // FilTrace : image / texte / modèle → fichier de broderie (DST, PES, JEF, EXP, VP3).
     { id: 'filtrace', label: 'FilTrace', icon: '🪡', path: '../../modules/filtrace/index.html', perms: [] },
     { id: 'prospection', label: 'Prospection', icon: '📍', path: '../../modules/prospection/index.html', perms: [] },
@@ -1011,12 +1013,21 @@
   window.addEventListener('message', (event) => {
     const msg = event.data;
     if (!msg) return;
-    if (msg.type === 'csb:attach-clip' && Array.isArray(msg.files)) attachClip = { at: Date.now(), files: msg.files };
+    if (msg.type === 'csb:attach-clip' && Array.isArray(msg.files)) {
+      attachClip = { at: Date.now(), files: msg.files };
+      // aussi sur disque : l'autre instance de l'appli (devis) pourra la récupérer
+      if (window.csbHost && window.csbHost.attachClipSet) window.csbHost.attachClipSet(msg.files).catch(() => {});
+    }
     else if (msg.type === 'csb:attach-clip-get') {
-      const fresh = attachClip && Date.now() - attachClip.at < 15 * 60 * 1000;
-      const files = fresh ? attachClip.files : [];
-      if (msg.take) attachClip = null;
-      if (event.source) event.source.postMessage({ type: 'csb:attach-clip-data', id: msg.id, files }, '*');
+      (async () => {
+        const fresh = attachClip && Date.now() - attachClip.at < 15 * 60 * 1000;
+        let files = fresh ? attachClip.files : [];
+        if (msg.take) attachClip = null;
+        if (window.csbHost && window.csbHost.attachClipGet) {
+          try { const d = await window.csbHost.attachClipGet(!!msg.take); if (!files.length && d && d.length) files = d; } catch (e) {}
+        }
+        if (event.source) event.source.postMessage({ type: 'csb:attach-clip-data', id: msg.id, files }, '*');
+      })();
     }
   });
 
