@@ -2,6 +2,10 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.84', items: [
+    "Lettrage DST : alphabets avec minuscules, accents et écriture penchée",
+    "Casaque : à l'import Excel, chaque vignette va sur la bonne ligne ; un réimport corrige les vignettes mal placées",
+  ]},
   { v: '0.2.83', items: [
     "Nouveau module Lettrage DST : un texte composé avec les lettres d'un programme alphabet, hauteur et zone réglables",
     "Devis : le numéro vient d'Axonaut ; le devis y est créé et mis à jour, puis la commande et la facture liées sont créées à la facturation",

@@ -11,7 +11,7 @@
   .card{ background:#fff; border:1px solid #e2dfd8; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
   label{ display:block; font-size:.8rem; color:#6b6f78; margin-bottom:4px; }
   input[type=text], input[type=number], textarea{ border:1px solid #d6d2c9; border-radius:8px; padding:8px 10px; font:inherit; width:100%; }
-  textarea{ font-size:1.2rem; text-transform:uppercase; resize:vertical; }
+  textarea{ font-size:1.2rem; resize:vertical; }
   .row{ display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-top:10px; }
   .row > div{ flex:1; min-width:140px; }
   button{ border:0; border-radius:8px; padding:9px 16px; font:inherit; font-weight:600; cursor:pointer; background:#1c3861; color:#fff; }
@@ -94,23 +94,40 @@ function splitLetters(stitches){
     }else if(s.type === JUMP) jumps++;
     else if(s.type === COLOR) jumps = 3;
   });
-  const merged = [];
-  groups.forEach(x => {
-    const p = merged[merged.length - 1];
-    const overlap = p ? Math.min(p.maxx, x.maxx) - Math.max(p.minx, x.minx) : 0;
-    if(p && overlap > 0.5 * Math.min(p.maxx - p.minx, x.maxx - x.minx)){
-      p.to = x.to; p.minx = Math.min(p.minx, x.minx); p.maxx = Math.max(p.maxx, x.maxx);
-      p.miny = Math.min(p.miny, x.miny); p.maxy = Math.max(p.maxy, x.maxy);
-    }else merged.push(x);
+  // Accent, point, tréma : un petit morceau tout proche, au-dessus ou au-dessous d'une lettre. S'il
+  // peut aller à plusieurs lettres (écriture penchée), il rejoint celle dont le centre est le plus près.
+  // Deux lettres qui se chevauchent seulement (i et j penchés) restent séparées.
+  const height = a => a.maxy - a.miny, center = a => (a.minx + a.maxx) / 2;
+  const host = groups.map(m => {
+    let best = null;
+    groups.forEach(b => {
+      if(b === m || height(m) >= 0.65 * height(b)) return;
+      const overlap = Math.min(m.maxx, b.maxx) - Math.max(m.minx, b.minx);
+      const vgap = Math.max(m.miny, b.miny) - Math.min(m.maxy, b.maxy);
+      if(overlap <= 0.5 * Math.min(m.maxx - m.minx, b.maxx - b.minx) || vgap < -0.1 * height(m) || vgap > 0.4 * height(b)) return;
+      if(!best || Math.abs(center(b) - center(m)) < Math.abs(center(best) - center(m))) best = b;
+    });
+    return best;
   });
-  return merged;
-}
-const median = a => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : 0;
+  const letters = [];
+  groups.forEach((g, k) => { g.parts = [[g.from, g.to]]; if(!host[k]) letters.push(g); });
+  groups.forEach((m, k) => {
+    const b = host[k];
+    if(!b) return;
+    b.parts.push(...m.parts);
+    b.minx = Math.min(b.minx, m.minx); b.maxx = Math.max(b.maxx, m.maxx);
+    b.miny = Math.min(b.miny, m.miny); b.maxy = Math.max(b.maxy, m.maxy);
+  });
+  letters.forEach(l => l.parts.sort((a, b) => a[0] - b[0]));
+  return letters;
+}const median = a => a.length ? a.slice().sort((x, y) => x - y)[Math.floor(a.length / 2)] : 0;
 
 const PRESETS = {
   26: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
   36: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
   39: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'.",
+  52: "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-'.ÀÂÄÇÈÉÊËÎÏÔÙÛ",
+  68: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-.'éçà",
 };
 function readAlphabet(){
   alpha = null;
@@ -121,25 +138,29 @@ function readAlphabet(){
     const st = decodeDst(alphaBytes).stitches;
     // rangées de l'alphabet (de haut en bas), puis lettres de gauche à droite dans chaque rangée
     const rows = [];
-    splitLetters(st).forEach(l => {
+    splitLetters(st).sort((a, b) => (b.maxy - b.miny) - (a.maxy - a.miny)).forEach(l => {
       let r = rows.find(r => Math.min(r.maxy, l.maxy) > Math.max(r.miny, l.miny));
       if(!r){ r = { miny: l.miny, maxy: l.maxy, list: [] }; rows.push(r); }
       r.miny = Math.min(r.miny, l.miny); r.maxy = Math.max(r.maxy, l.maxy); r.list.push(l);
     });
     rows.sort((a, b) => b.maxy - a.maxy);
-    rows.forEach(r => { r.list.sort((a, b) => a.minx - b.minx); r.base = median(r.list.map(l => l.miny)); r.list.forEach(l => { l.base = r.base; }); });
+    rows.forEach(r => { r.list.sort((a, b) => a.minx - b.minx); const near = v => r.list.filter(l => Math.abs(l.miny - v) <= 15).length; r.base = r.list.map(l => l.miny).sort((a, b) => near(b) - near(a) || a - b)[0]; r.list.forEach(l => { l.base = r.base; }); });
     const letters = rows.flatMap(r => r.list);
     if(!letters.length) throw new Error('aucun point dans ce fichier');
     // jeux de caractères habituels, reconnus au nombre de lettres trouvées
-    let chars = [...$('chars').value.toUpperCase().replace(/\s/g, '')];
+    let chars = [...$('chars').value.normalize('NFC').replace(/\s/g, '')];
     if(letters.length !== chars.length && PRESETS[letters.length]){ $('chars').value = PRESETS[letters.length]; chars = [...PRESETS[letters.length]]; }
     if(letters.length !== chars.length) throw new Error(`${letters.length} lettres trouvées dans le programme, mais ${chars.length} caractères indiqués`);
-    const capH = median(letters.map(l => l.maxy - l.base));
+    // hauteur de référence : celle des majuscules quand il y en a
+    const caps = letters.filter((l, k) => /\p{Lu}/u.test(chars[k] || ''));
+    const capH = median((caps.length ? caps : letters).map(l => l.maxy - l.base));
     const glyphs = new Map();
     letters.forEach((l, k) => glyphs.set(chars[k], {
       width: l.maxx - l.minx,
-      records: st.slice(l.from, l.to + 1).filter(s => s.type === STITCH || s.type === JUMP)
-        .map(s => ({ x: s.x - l.minx, y: s.y - l.base, type: s.type })),
+      records: l.parts.flatMap(([from, to], n) => {
+        const part = st.slice(from, to + 1).filter(s => s.type === STITCH || s.type === JUMP);
+        return n ? [Object.assign({}, part[0], { type: JUMP }), ...part] : part; // saut vers le morceau suivant
+      }).map(s => ({ x: s.x - l.minx, y: s.y - l.base, type: s.type })),
     }));
     alpha = { glyphs, capH };
     msg.textContent = `✔ ${alphaName} — ${letters.length} lettres, hauteur ${(capH / 10).toFixed(1)} mm (taille d'origine conservée).`;
@@ -221,7 +242,7 @@ function compose(){
   const info = $('info');
   info.className = 'msg'; info.textContent = '';
   showCurrent();
-  const text = $('text').value.toUpperCase().replace(/\r/g, '').replace(/[’‘´`]/g, "'").replace(/[–—]/g, '-');
+  const text = $('text').value.normalize('NFC').replace(/\r/g, '').replace(/[’‘´`]/g, "'").replace(/[–—]/g, '-');
   if(!alpha || !text.trim()){ draw(); return; }
   const gap = (parseFloat($('gap').value) || 0) * 10, space = (parseFloat($('space').value) || 0) * 10;
   const step = alpha.capH + (parseFloat($('lineGap').value) || 0) * 10;
@@ -230,10 +251,12 @@ function compose(){
     const items = []; let x = 0, pending = false;
     for(const c of line.trim()){
       if(/\s/.test(c)){ x += space - gap; continue; }
-      let g = alpha.glyphs.get(c);
+      // le caractère tel quel ; sinon dans l'autre casse (alphabet sans minuscules) ; sinon sans accent
+      const plain = c.normalize('NFD').replace(/\p{M}/gu, '');
+      const find = x => alpha.glyphs.get(x) || alpha.glyphs.get(x.toUpperCase()) || alpha.glyphs.get(x.toLowerCase());
+      let g = find(c);
       if(!g){
-        const plain = c.normalize('NFD').replace(/[̀-ͯ]/g, '');
-        g = alpha.glyphs.get(plain);
+        g = find(plain);
         if(g) unaccented.add(c); else { missing.add(c); continue; }
       }
       items.push({ g, x }); x += g.width + gap;
@@ -247,7 +270,14 @@ function compose(){
   }
   // blocs centrés les uns sous les autres, puis l'ensemble centré sur l'origine
   const placed = [];
-  lines.forEach((l, n) => l.items.forEach(it => placed.push(it.g.records.map(r => ({ x: Math.round(r.x + it.x - l.width / 2), y: r.y - n * step, type: r.type })))));
+  let down = 0;
+  lines.forEach((l, n) => {
+    if(n){ // interligne, agrandi si la ligne porte des accents
+      const top = Math.max(0, ...l.items.map(it => Math.max(...it.g.records.map(r => r.y))));
+      down += step + Math.max(0, top - alpha.capH * 1.08);
+    }
+    l.items.forEach(it => placed.push(it.g.records.map(r => ({ x: Math.round(r.x + it.x - l.width / 2), y: r.y - down, type: r.type }))));
+  });
   if(!placed.length){ draw(); return; }
   let miny = Infinity, maxy = -Infinity, minx = Infinity, maxx = -Infinity;
   placed.forEach(g => g.forEach(r => { miny = Math.min(miny, r.y); maxy = Math.max(maxy, r.y); minx = Math.min(minx, r.x); maxx = Math.max(maxx, r.x); }));

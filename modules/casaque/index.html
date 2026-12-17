@@ -3292,6 +3292,7 @@ async function syncLotWithPocketBase(lotRecords, lotName){
           backfill.lot = lotName;
           r.lot = lotName;
         }
+        if(r._fixImg){ backfill.casaque_img = r.casaqueImg || ''; delete r._fixImg; }
         if(Object.keys(backfill).length){
           try{ await pbPatch(found.id, backfill); }
           catch(e){ console.warn('Echec backfill PocketBase', e); }
@@ -3459,13 +3460,32 @@ async function extractSheetImages(buf){
       if(!/\/drawing$/.test(rel.type)) continue;
       const drawing = await xml(rel.target); if(!drawing) continue;
       const dRels = await relsOf(rel.target);
+      // Une image posée sur la feuille déborde souvent sur la ligne voisine (elle peut commencer tout
+      // en bas de la ligne du dessus) : on la rattache à la ligne qui contient son MILIEU.
+      const sheet = await xml(sheetPath);
+      const format = sheet.getElementsByTagName('sheetFormatPr')[0];
+      const defH = parseFloat(format && format.getAttribute('defaultRowHeight')) || 15;
+      const heights = new Map(Array.from(sheet.getElementsByTagName('row')).map(r => [parseInt(r.getAttribute('r'), 10), r.getAttribute('hidden') === '1' ? 0 : parseFloat(r.getAttribute('ht')) || defH]));
+      const rowH = n => (heights.has(n) ? heights.get(n) : defH) * 12700; // points → EMU
+      const tops = [0, 0]; // tops[n] = haut de la ligne Excel n
+      const top = n => { while(tops.length <= n) tops.push(tops[tops.length - 1] + rowH(tops.length - 1)); return tops[n]; };
+      const posOf = el => top(parseInt(el.getElementsByTagNameNS('*', 'row')[0].textContent, 10) + 1) + (parseInt(el.getElementsByTagNameNS('*', 'rowOff')[0].textContent, 10) || 0);
+      const middleRow = an => {
+        const from = an.getElementsByTagNameNS('*', 'from')[0], to = an.getElementsByTagNameNS('*', 'to')[0];
+        const ext = Array.from(an.children).find(el => el.localName === 'ext');
+        const y0 = posOf(from), y1 = to ? posOf(to) : y0 + (ext ? parseInt(ext.getAttribute('cy'), 10) || 0 : 0);
+        const mid = (y0 + Math.max(y0, y1)) / 2;
+        let n = 1;
+        while(n < 1048576 && top(n + 1) <= mid) n++;
+        return n;
+      };
       const anchors = Array.from(drawing.getElementsByTagNameNS('*', 'twoCellAnchor')).concat(Array.from(drawing.getElementsByTagNameNS('*', 'oneCellAnchor')));
       for(const an of anchors){
         const from = an.getElementsByTagNameNS('*', 'from')[0];
         const blip = an.getElementsByTagNameNS('*', 'blip')[0];
         if(!from || !blip) continue;
         const col = parseInt(from.getElementsByTagNameNS('*', 'col')[0].textContent, 10);
-        const row = parseInt(from.getElementsByTagNameNS('*', 'row')[0].textContent, 10) + 1; // 0 = ligne Excel 1
+        const row = middleRow(an);
         const rid = blip.getAttributeNS(rNs, 'embed') || blip.getAttribute('r:embed');
         const uri = dRels[rid] ? await mediaUri(dRels[rid].target) : null;
         if(uri) put(col, row, uri);
@@ -3606,9 +3626,18 @@ async function applyWorkbook(buf, lotName){
   const parsedRows = normalizeRows(rows, colMap, images).map(r => { r._key = keyFor(r); return r; });
 
   const toSync = [];
+  // images du fichier → fiche à laquelle elles appartiennent
+  const imageOwner = new Map(parsedRows.filter(r => r.casaqueImg).map(r => [r.casaqueImg, r._key]));
   for(const parsed of parsedRows){
     const existing = records.find(r => r._key === parsed._key);
     if(existing){
+      // vignette déjà enregistrée qui est en fait celle d'une autre ligne du fichier : on la corrige
+      const current = existing.casaqueImg || await idbGetImage(parsed._key);
+      if(current && current !== parsed.casaqueImg && imageOwner.has(current) && imageOwner.get(current) !== parsed._key){
+        existing.casaqueImg = parsed.casaqueImg || null;
+        existing._fixImg = true;
+        await idbDeleteImage(parsed._key);
+      }
       MERGEABLE_FIELDS.forEach(f => { if((!existing[f] || existing[f]==='') && parsed[f]) existing[f] = parsed[f]; });
       if(!existing.casaqueImg && parsed.casaqueImg){
         existing.casaqueImg = parsed.casaqueImg;
