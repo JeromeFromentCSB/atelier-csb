@@ -19,7 +19,7 @@
   button:disabled{ opacity:.45; cursor:default; }
   .msg{ font-size:.85rem; margin-top:8px; color:#6b6f78; }
   .msg.err{ color:#b3453a; } input.auto{ color:#8a8f98; }
-  canvas{ width:100%; height:300px; display:block; }
+  canvas{ width:100%; height:300px; display:block; cursor:grab; outline:none; touch-action:none; } canvas.drag{ cursor:grabbing; }
 </style>
 </head>
 <body>
@@ -54,16 +54,18 @@
 </div>
 
 <div class="card">
-  <canvas id="cv"></canvas>
+  <canvas id="cv" tabindex="0"></canvas>
   <div class="msg" id="info"></div>
   <div class="msg">Les espaces ci-dessus sont donnés pour la taille d'origine ; ils suivent la hauteur des lettres. Le texte est réduit s'il dépasse la zone.</div>
-  <div class="row"><button id="save" disabled>⭳ Enregistrer le .DST</button></div>
+  <div class="msg">Pour placer une lettre : glissez-la à la souris vers la gauche ou la droite, ou cliquez dessus puis utilisez les flèches ← → (Maj = pas plus grand).</div>
+  <div class="row"><button id="save" disabled>⭳ Enregistrer le .DST</button> <button class="ghost" id="resetPos" disabled>↺ Remettre les lettres en place</button></div>
 </div>
 
 <script src="../../src/shared/embroidery-codec.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 let alphaBytes = null, alphaName = '', alpha = null, result = null;
+let nudge = {}, boxes = [], sel = null, lastSx = 1, view = null; // décalage horizontal de chaque lettre (taille d'origine), cadres des lettres, lettre choisie
 
 // ---------- Le programme choisi est mémorisé sur ce poste ----------
 function idb(){
@@ -238,7 +240,7 @@ function showCurrent(letter, width, height){
 }
 // ---------- Composition du texte ----------
 function compose(){
-  result = null;
+  result = null; boxes = [];
   const info = $('info');
   info.className = 'msg'; info.textContent = '';
   showCurrent();
@@ -269,14 +271,14 @@ function compose(){
     draw(); return;
   }
   // blocs centrés les uns sous les autres, puis l'ensemble centré sur l'origine
-  const placed = [];
+  const placed = [], keys = [];
   let down = 0;
   lines.forEach((l, n) => {
     if(n){ // interligne, agrandi si la ligne porte des accents
       const top = Math.max(0, ...l.items.map(it => Math.max(...it.g.records.map(r => r.y))));
       down += step + Math.max(0, top - alpha.capH * 1.08);
     }
-    l.items.forEach(it => placed.push(it.g.records.map(r => ({ x: Math.round(r.x + it.x - l.width / 2), y: r.y - down, type: r.type }))));
+    l.items.forEach((it, i) => { keys.push(n + ':' + i); placed.push(it.g.records.map(r => ({ x: Math.round(r.x + it.x - l.width / 2), y: r.y - down, type: r.type }))); });
   });
   if(!placed.length){ draw(); return; }
   let miny = Infinity, maxy = -Infinity, minx = Infinity, maxx = -Infinity;
@@ -284,6 +286,10 @@ function compose(){
   const cx = Math.round((minx + maxx) / 2), cy = Math.round((miny + maxy) / 2);
   // taille : hauteur de lettre demandée, puis réduction si le texte dépasse la zone
   const val = wanted;
+  // décalages manuels des lettres (le centrage reste celui du texte non décalé : le reste ne bouge pas)
+  placed.forEach((g, k) => { const d = Math.round(nudge[keys[k]] || 0); if(d) g.forEach(r => { r.x += d; }); });
+  minx = Infinity; maxx = -Infinity;
+  placed.forEach(g => g.forEach(r => { minx = Math.min(minx, r.x); maxx = Math.max(maxx, r.x); }));
   const w0 = maxx - minx || 1, h0 = maxy - miny || 1;
   const zoneW = val('zoneW'), zoneH = val('zoneH');
   // le champ saisi en dernier fixe la taille, tout le reste suit en proportion
@@ -291,6 +297,7 @@ function compose(){
   const k0 = letterH ? letterH / alpha.capH : zoneH ? zoneH / h0 : (zoneW && !fill) ? zoneW / w0 : 1;
   const sx = zoneW && $('fill').checked ? zoneW / w0 : k0, sy = k0;
   const sized = placed.map(g => resize(g.map(r => ({ x: r.x - cx, y: r.y - cy, type: r.type })), sx, sy));
+  lastSx = sx;
   const out = [];
   let last = { x: 0, y: 0 };
   sized.forEach((g, k) => {
@@ -298,9 +305,12 @@ function compose(){
     if(k){ // coupe-fil entre deux lettres : 3 petits sauts
       out.push({ x: last.x + 4, y: last.y, type: JUMP }, { x: last.x + 8, y: last.y, type: JUMP }, { x: last.x, y: last.y, type: JUMP });
     }
+    const i0 = out.length;
     out.push({ x: first.x, y: first.y, type: JUMP });
     g.forEach(r => out.push(r));
     last = out[out.length - 1];
+    const st = g.filter(r => r.type === STITCH);
+    boxes.push({ key: keys[k], i0, i1: out.length - 1, minx: Math.min(...st.map(r => r.x)), maxx: Math.max(...st.map(r => r.x)), miny: Math.min(...st.map(r => r.y)), maxy: Math.max(...st.map(r => r.y)) });
   });
   out.push({ x: last.x + 4, y: last.y, type: JUMP }, { x: last.x + 8, y: last.y, type: JUMP }, { x: last.x, y: last.y, type: JUMP }, { x: 0, y: 0, type: JUMP });
   result = out;
@@ -320,13 +330,15 @@ function draw(){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
   $('save').disabled = !result;
+  $('resetPos').disabled = !Object.values(nudge).some(v => v);
   if(!result) return;
   const pts = result.filter(r => r.type === STITCH);
   let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
   pts.forEach(p => { minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x); miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y); });
   const zw = wanted('zoneW'), zh = wanted('zoneH');
-  const scale = Math.min((w - 20) / Math.max(maxx - minx, zw, 1), (h - 20) / Math.max(maxy - miny, zh, 1), 1.2);
-  const ox = w / 2 - (minx + maxx) / 2 * scale, oy = h / 2 + (miny + maxy) / 2 * scale;
+  const scale = Math.min((w - 20) / Math.max(2 * Math.max(-minx, maxx), zw, 1), (h - 20) / Math.max(maxy - miny, zh, 1), 1.2);
+  const ox = w / 2, oy = h / 2 + (miny + maxy) / 2 * scale;
+  view = { ox, oy, scale };
   if(zw || zh){
     const rw = (zw || maxx - minx) * scale, rh = (zh || maxy - miny) * scale;
     ctx.strokeStyle = '#b3453a'; ctx.lineWidth = 1; ctx.setLineDash([6, 4]);
@@ -336,6 +348,12 @@ function draw(){
   ctx.beginPath();
   result.forEach(r => { const x = ox + r.x * scale, y = oy - r.y * scale; if(r.type === STITCH) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
   ctx.stroke();
+  const b = boxes.find(x => x.key === sel);
+  if(b){
+    ctx.strokeStyle = '#b3453a'; ctx.lineWidth = 1.2; ctx.beginPath();
+    for(let i = b.i0; i <= b.i1; i++){ const r = result[i], x = ox + r.x * scale, y = oy - r.y * scale; if(r.type === STITCH) ctx.lineTo(x, y); else ctx.moveTo(x, y); }
+    ctx.stroke();
+  }
 }
 
 function fileName(){
@@ -349,14 +367,47 @@ $('file').addEventListener('change', async () => {
   if(!f) return;
   alphaBytes = new Uint8Array(await f.arrayBuffer()); alphaName = f.name;
   $('file').value = '';
-  readAlphabet(); compose();
+  nudge = {}; sel = null; readAlphabet(); compose();
   if(alpha) idbSet({ bytes: alphaBytes, name: alphaName, chars: $('chars').value }).catch(() => {});
 });
 $('chars').addEventListener('change', () => {
   readAlphabet(); compose();
   if(alpha) idbSet({ bytes: alphaBytes, name: alphaName, chars: $('chars').value }).catch(() => {});
 });
-['text', 'gap', 'space', 'lineGap', 'fill'].forEach(id => $(id).addEventListener('input', compose));
+['text', 'gap', 'space', 'lineGap', 'fill'].forEach(id => $(id).addEventListener('input', () => { if(id === 'text'){ nudge = {}; sel = null; } compose(); }));
+// placer une lettre : glisser à la souris, ou flèches après l'avoir choisie
+(() => {
+  const cv = $('cv');
+  let drag = null;
+  const pick = e => {
+    if(!view) return null;
+    const r = cv.getBoundingClientRect(), ux = (e.clientX - r.left - view.ox) / view.scale, uy = (view.oy - (e.clientY - r.top)) / view.scale;
+    const hit = boxes.filter(b => ux >= b.minx && ux <= b.maxx && uy >= b.miny && uy <= b.maxy);
+    hit.sort((a, b) => Math.abs((a.minx + a.maxx) / 2 - ux) - Math.abs((b.minx + b.maxx) / 2 - ux));
+    return hit[0] || null;
+  };
+  cv.addEventListener('pointerdown', e => {
+    const b = pick(e);
+    sel = b ? b.key : null;
+    if(b){ drag = { x: e.clientX, start: nudge[b.key] || 0, key: b.key }; cv.classList.add('drag'); cv.setPointerCapture(e.pointerId); }
+    draw();
+  });
+  cv.addEventListener('pointermove', e => {
+    if(!drag || !view) return;
+    nudge[drag.key] = drag.start + (e.clientX - drag.x) / view.scale / lastSx;
+    compose();
+  });
+  const end = () => { drag = null; cv.classList.remove('drag'); };
+  cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  cv.addEventListener('keydown', e => {
+    if(!sel || (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight')) return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 20 : 5) / lastSx; // 0,5 mm (2 mm avec Maj) sur le programme final
+    nudge[sel] = (nudge[sel] || 0) + (e.key === 'ArrowRight' ? step : -step);
+    compose();
+  });
+  $('resetPos').addEventListener('click', () => { nudge = {}; compose(); });
+})();
 ['letterH', 'zoneW', 'zoneH'].forEach(id => {
   $(id).addEventListener('input', () => {
     // la dernière valeur saisie commande : les autres champs sont recalculés

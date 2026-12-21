@@ -271,7 +271,7 @@
       <div id="listStats" class="hint" style="margin:6px 0 0; font-size:12px;"></div>
     </header>
     <div class="draft-list" id="draftList"><div class="hint" style="padding:6px;">Chargement…</div></div>
-    <footer><button class="btn small full" id="settingsBtn">⚙︎ Réglages du module</button></footer>
+    <footer style="display:flex;flex-direction:column;gap:6px;"><button class="btn small full" id="missingAxBtn" title="Devis hors Axonaut, commandes non facturées, devis sans suite">📋 Suivi devis / Axonaut</button><button class="btn small full" id="settingsBtn">⚙︎ Réglages du module</button></footer>
   </aside>
   <main class="main" id="main">
     <div class="empty" id="emptyState">
@@ -667,9 +667,15 @@ async function saveCurrent(){
     try{
       // Un autre poste a-t-il modifié ce devis depuis qu'on l'a ouvert ?
       if(currentRecId && currentUpdated){
-        const chk = await CSBAuth.authedFetch(devisBase() + '/' + currentRecId + '?fields=updated,modifie_par');
+        const chk = await CSBAuth.authedFetch(devisBase() + '/' + currentRecId + '?fields=updated,modifie_par,statut,axonaut_facture_id');
         if(chk.ok){
           const r = await chk.json();
+          if(r.statut === 'facture' && r.axonaut_facture_id && d.statut !== 'facture' && !d.facture && !(d.facturesAnnulees || []).some(f => String(f.id) === String(r.axonaut_facture_id))){
+            // facturé entre-temps (autre fenêtre ou autre poste) : on ne l'écrase pas avec une version plus ancienne
+            setSaveState('Devis déjà facturé ailleurs : version du serveur rechargée', true);
+            await reopenCurrent();
+            return;
+          }
           if(r.updated && r.updated !== currentUpdated && r.modifie_par !== userName()){
             if(!confirm(`Ce devis vient d'être modifié sur un autre poste${r.modifie_par ? ' par ' + r.modifie_par : ''}.\n\nOK = garder MA version (écrase la sienne)\nAnnuler = recharger la sienne`)){
               await reopenCurrent();
@@ -1068,6 +1074,7 @@ async function axFetchAll(path, maxPages){
 }
 function axStatut(q, invoicedContracts){
   if(q.status === 'refused') return 'refuse';
+  if(q.number && axInvoicedOrders.has(String(q.number))) return 'facture'; // facture faite dans Axonaut avec ce devis en référence
   if(q.contract_id) return invoicedContracts.has(String(q.contract_id)) ? 'facture' : 'accepte';
   return q.sent_date ? 'envoye' : 'brouillon';
 }
@@ -1083,19 +1090,48 @@ function axBuildEntries(quotes, invoicedContracts){
     }
   }));
 }
-let axQuotesRaw = [], axInvoiced = new Set();
+let axQuotesRaw = [], axInvoiced = new Set(), axInvoicedOrders = new Set(), axInvoicesRaw = [];
 async function loadAxonautQuotes(){
   if(axLoading) return;
   axLoading = true; axError = '';
   renderDraftList();
   try{
-    const [quotes, invoices] = await Promise.all([axFetchAll('/quotations', 30), axFetchAll('/invoices', 40)]);
+    // factures des 2 dernières années seulement : la liste complète dépasse la limite de pages et les récentes manquaient
+    const since = new Date(Date.now() - 730 * 864e5), dmy = since.toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const [quotes, invoices] = await Promise.all([axFetchAll('/quotations', 30), axFetchAll('/invoices?date_after=' + encodeURIComponent(dmy), 60)]);
     axQuotesRaw = quotes;
     axInvoiced = new Set(invoices.map(i => i.contract_id).filter(Boolean).map(String));
+    axInvoicesRaw = invoices;
+    axInvoicedOrders = new Set(invoices.map(i => i.order_number).filter(Boolean).map(String)); // n° du devis noté sur la facture
     axBuildEntries(axQuotesRaw, axInvoiced);
     axLoaded = true;
+    await syncInvoicedFromAxonaut().catch(e => console.warn('Synchro factures Axonaut', e));
   }catch(e){ axError = e.message; }
   axLoading = false;
+  renderDraftList();
+}
+// Une facture faite directement dans Axonaut (et non depuis l'appli) : le devis de l'appli passe en « Facturé »,
+// sinon le bouton « Facturer » créerait un doublon. Seulement si la facture couvre bien le montant du devis.
+async function syncInvoicedFromAxonaut(){
+  for(const x of drafts.slice()){
+    const d = x.draft;
+    if((d.statut !== 'accepte' && d.statut !== 'envoye') || d.facture || !inAxonaut(d)) continue;
+    const aq = axQuotesRaw.find(q => String(q.id) === String(d.axonautQuotationId || (d.axonautDoc && d.axonautDoc.quotationId)));
+    const cid = String(d.linkedContractId || (d.axonautDoc && d.axonautDoc.contractId) || (aq && aq.contract_id) || '');
+    const num = String(d.numero || '');
+    const ht = round2(computeTotals(d).ht);
+    const inv = axInvoicesRaw.find(i => ((cid && String(i.contract_id) === cid) || (num && String(i.order_number) === num)) && Math.abs((Number(i.pre_tax_amount) || 0) - ht) <= 1);
+    if(!inv) continue;
+    const apply = t => {
+      t.facture = { id: inv.id, numero: inv.number || '', date: inv.date || new Date().toISOString(), publicPath: inv.public_path || '', total: inv.total != null ? inv.total : null };
+      t.statut = 'facture'; delete t.facturationEnCours;
+      t.historique = (t.historique || []).concat([{ date: new Date().toISOString(), user: userName(), action: 'Facturé dans Axonaut' + (inv.number ? ' — facture ' + inv.number : '') + ' (détecté automatiquement)' }]);
+    };
+    if(current && current.id === d.id){ apply(current); await saveCurrent(); renderEditor(); continue; }
+    apply(d);
+    const res = await CSBAuth.authedFetch(devisBase() + '/' + x.recId, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftToBody(d)) });
+    if(!res.ok) console.warn('Synchro facture : échec HTTP ' + res.status);
+  }
   renderDraftList();
 }
 function allEntries(){ return drafts.concat(axEntries); }
@@ -2964,6 +3000,16 @@ async function cancelPartialInvoice(id){
   renderEditor();
 }
 
+// Enregistre un devis précis (pas forcément celui qui est ouvert maintenant)
+async function saveDraftObj(d){
+  if(current === d) return saveCurrent();
+  const x = drafts.find(e => e.draft.id === d.id);
+  if(!x) throw new Error('devis introuvable dans la liste');
+  d.updatedAt = new Date().toISOString(); d.updatedBy = userName();
+  const res = await CSBAuth.authedFetch(devisBase() + '/' + x.recId, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(draftToBody(d)) });
+  if(!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 150));
+  const rec = await res.json(); x.updated = rec.updated; renderDraftList();
+}
 let invoicing = false;
 async function invoiceInAxonaut(qtyMap){
   if(!current || invoicing || current.statut !== 'accepte') return;
@@ -3042,8 +3088,8 @@ async function invoiceInAxonaut(qtyMap){
     }else{
       addHisto('Facture partielle dans Axonaut' + (fact.numero ? ' — facture ' + fact.numero : '') + ' : ' + fact.lignes.map(x => x.qte + ' × ' + x.name).join(', ') + vatTxt);
     }
-    await saveCurrent();
-    renderEditor();
+    await saveDraftObj(d);
+    if(current === d) renderEditor();
     return true;
   }catch(e){
     alert("La facturation a échoué : " + e.message + "\n\nAvant de réessayer, vérifie dans Axonaut qu'aucune facture n'a été créée malgré l'erreur.");
@@ -4023,7 +4069,102 @@ document.getElementById('genericClear').addEventListener('click', () => {
 
 // ================== Démarrage ==================
 document.getElementById('listSearch').addEventListener('input', e => { listSearch = e.target.value; renderDraftList(); });
-document.getElementById('listFilters').addEventListener('change', e => { listFilter = e.target.value; renderDraftList(); });
+// ---- Suivi : devis et commandes de l'appli par rapport à Axonaut ----
+function inAxonaut(d){ return !!(d.axonautQuotationId || (d.axonautDoc && (d.axonautDoc.quotationId || d.axonautDoc.contractId)) || d.linkedContractId); }
+// État réel côté Axonaut d'un devis de l'appli (la facture peut avoir été faite directement dans Axonaut)
+function axStateOf(d){
+  const aq = axQuotesRaw.find(q => String(q.id) === String(d.axonautQuotationId || (d.axonautDoc && d.axonautDoc.quotationId)));
+  const cid = d.linkedContractId || (d.axonautDoc && d.axonautDoc.contractId) || (aq && aq.contract_id);
+  const num = String(d.numero || (d.axonautDoc && d.axonautDoc.numero) || '');
+  return { ordered: !!cid, invoiced: !!(cid && axInvoiced.has(String(cid))) || (!!num && axInvoicedOrders.has(num)), refused: !!(aq && aq.status === 'refused') };
+}
+function followUpLists(){
+  const today = new Date();
+  const age = s => { const t = new Date((s || '') + 'T12:00:00'); return isNaN(t) ? '' : Math.max(0, Math.round((today - t) / 864e5)); };
+  const mk = (d, ou) => ({
+    numero: d.numero || '', st: d.statut, date: d.date || '', age: age(d.date), client: (d.client && d.client.name) || '', objet: d.title || '',
+    ht: d._ax ? d._axHT : round2(computeTotals(d).ht), facture: d.facture ? (d.facture.numero || 'oui') : '', ou
+  });
+  const app = drafts.map(x => x.draft).filter(d => d.numero || d.statut !== 'brouillon');
+  const ouApp = d => inAxonaut(d) ? 'Appli + Axonaut' : 'Appli seulement';
+  return [
+    { id: 'hors', label: 'Absents d\'Axonaut', hint: 'Devis et commandes de l\'appli, facturés ou non, qui n\'ont ni devis ni commande dans Axonaut.',
+      cols: ['numero', 'st', 'date', 'client', 'objet', 'ht', 'facture'],
+      rows: app.filter(d => !inAxonaut(d)).map(d => mk(d, ouApp(d))) },
+    { id: 'cmd', label: 'Commandes non facturées', hint: 'Commandes en cours dans l\'appli, présentes aussi dans Axonaut, sans facture.',
+      cols: ['numero', 'date', 'age', 'client', 'objet', 'ht'],
+      rows: app.filter(d => d.statut === 'accepte' && inAxonaut(d) && !d.facture && !axStateOf(d).invoiced).map(d => mk(d, ouApp(d))) },
+    { id: 'suite', label: 'Devis sans suite', hint: 'Devis envoyés (ou non envoyés) restés sans commande, dans l\'appli et/ou dans Axonaut.',
+      cols: ['numero', 'st', 'date', 'age', 'client', 'objet', 'ht', 'ou'],
+      rows: app.filter(d => (d.statut === 'envoye' || (d.statut === 'brouillon' && d.numero)) && !axStateOf(d).ordered && !axStateOf(d).refused).map(d => mk(d, ouApp(d)))
+        .concat(axEntries.filter(e => e.draft.statut === 'envoye' || e.draft.statut === 'brouillon').map(e => mk(e.draft, 'Axonaut seulement'))) }
+  ];
+}
+const FU_COLS = {
+  numero: { t: 'N°', k: r => r.numero, cls: 'nowrap' }, st: { t: 'État', k: r => (STATUTS[r.st] || STATUTS.brouillon).label, html: r => statutChip(r.st), cls: 'nowrap' },
+  date: { t: 'Date', k: r => r.date, html: r => escapeHtml(r.date.split('-').reverse().join('/')), cls: 'nowrap' }, age: { t: 'Ancienneté', k: r => r.age === '' ? -1 : r.age, html: r => r.age === '' ? '' : r.age + ' j', cls: 'nowrap r' },
+  client: { t: 'Client', k: r => r.client.toLowerCase() }, objet: { t: 'Objet', k: r => r.objet.toLowerCase(), cls: 'dim' },
+  ht: { t: 'Total HT', k: r => r.ht, html: r => eur(r.ht), cls: 'nowrap r' }, facture: { t: 'Facture', k: r => r.facture, cls: 'nowrap' }, ou: { t: 'Où', k: r => r.ou, cls: 'nowrap' }
+};
+async function openFollowUp(){
+  if(!axLoaded){ if(!axLoading) await loadAxonautQuotes(); while(axLoading) await new Promise(r => setTimeout(r, 300)); }
+  const lists = followUpLists();
+  let tab = 'hors', q = '', sortKey = null, sortDir = 1;
+  const ov = document.createElement('div');
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(33,28,22,.45);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px;';
+  ov.innerHTML = `<style>
+    .fu{background:#fff;border-radius:14px;width:92vw;height:86vh;min-width:520px;min-height:320px;max-width:100vw;max-height:100vh;resize:both;overflow:hidden;display:flex;flex-direction:column;padding:16px 18px;box-shadow:0 20px 60px rgba(0,0,0,.28);}
+    .fu.full{position:fixed;inset:0;width:100vw;height:100vh;border-radius:0;resize:none;}
+    .fu-top{display:flex;align-items:center;gap:10px;margin-bottom:10px;} .fu-top h3{margin:0;flex:1;font-size:17px;}
+    .fu-tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;} .fu-tab{border:1px solid #d8d2c6;background:#f6f3ec;border-radius:20px;padding:6px 14px;cursor:pointer;font:inherit;font-size:13px;font-weight:600;color:#5F574B;}
+    .fu-tab.on{background:#1c3861;border-color:#1c3861;color:#fff;} .fu-tab b{opacity:.75;font-weight:600;margin-left:4px;}
+    .fu-bar{display:flex;align-items:center;gap:10px;margin-bottom:8px;} .fu-bar input{flex:1;max-width:340px;padding:7px 10px;border:1px solid #d8d2c6;border-radius:8px;font:inherit;font-size:13px;}
+    .fu-wrap{flex:1;overflow:auto;border:1px solid #e6e1d6;border-radius:10px;}
+    .fu table{width:100%;border-collapse:separate;border-spacing:0;font-size:13px;} .fu th{position:sticky;top:0;background:#f1ede4;text-align:left;padding:9px 12px;font-size:11.5px;text-transform:uppercase;letter-spacing:.04em;color:#6b6358;cursor:pointer;white-space:nowrap;border-bottom:1px solid #e0dacd;user-select:none;}
+    .fu th:hover{color:#1c3861;} .fu td{padding:8px 12px;border-bottom:1px solid #f0ece3;vertical-align:top;} .fu tbody tr:nth-child(even){background:#fbfaf6;} .fu tbody tr:hover{background:#eef3fb;}
+    .fu .nowrap{white-space:nowrap;} .fu .r{text-align:right;} .fu .dim{color:#5F574B;} .fu-foot{display:flex;align-items:center;gap:10px;margin-top:10px;} .fu-foot .sum{flex:1;font-size:13px;color:#5F574B;}
+  </style>
+  <div class="fu" id="fuBox">
+    <div class="fu-top"><h3>Suivi des devis et commandes</h3><button class="btn small" id="fuFull" title="Plein écran">⛶ Agrandir</button></div>
+    <div class="fu-tabs" id="fuTabs"></div>
+    <div class="hint" id="fuHint" style="margin:0 0 8px;"></div>
+    <div class="fu-bar"><input type="text" id="fuQ" placeholder="🔎 Filtrer (n°, client, objet…)" autocomplete="off"></div>
+    <div class="fu-wrap"><table><thead id="fuHead"></thead><tbody id="fuBody"></tbody></table></div>
+    <div class="fu-foot"><div class="sum" id="fuSum"></div><button class="btn" id="fuCsv">⭳ Excel (CSV)</button><button class="btn primary" id="fuClose">Fermer</button></div>
+  </div>`;
+  document.body.appendChild(ov);
+  const $o = id => ov.querySelector('#' + id);
+  const cur = () => lists.find(l => l.id === tab);
+  const visible = () => {
+    const L = cur(), nq = norm(q);
+    let rows = L.rows.filter(r => !nq || norm([r.numero, r.client, r.objet, r.facture, r.ou].join(' ')).includes(nq));
+    const key = sortKey || (L.cols.includes('date') ? 'date' : L.cols[0]);
+    const dir = sortKey ? sortDir : (key === 'date' ? -1 : 1);
+    return rows.sort((a, b) => { const x = FU_COLS[key].k(a), y = FU_COLS[key].k(b); return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'fr', { numeric: true })) * dir; });
+  };
+  const render = () => {
+    const L = cur(), rows = visible();
+    $o('fuTabs').innerHTML = lists.map(l => `<button class="fu-tab${l.id === tab ? ' on' : ''}" data-t="${l.id}">${escapeHtml(l.label)}<b>${l.rows.length}</b></button>`).join('');
+    $o('fuHint').textContent = L.hint + (axError ? ' ⚠ Axonaut non lu : ' + axError : '');
+    $o('fuHead').innerHTML = '<tr>' + L.cols.map(c => `<th data-c="${c}" class="${(FU_COLS[c].cls || '').includes('r') ? 'r' : ''}">${FU_COLS[c].t}${sortKey === c ? (sortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('') + '</tr>';
+    $o('fuBody').innerHTML = rows.map(r => '<tr>' + L.cols.map(c => `<td class="${FU_COLS[c].cls || ''}">${FU_COLS[c].html ? FU_COLS[c].html(r) : escapeHtml(String(FU_COLS[c].k(r)))}</td>`).join('') + '</tr>').join('') || `<tr><td colspan="${L.cols.length}" class="hint" style="padding:18px;">Aucun résultat.</td></tr>`;
+    $o('fuSum').textContent = `${rows.length} ligne${rows.length > 1 ? 's' : ''} — total HT ${eur(rows.reduce((s, r) => s + r.ht, 0))}`;
+  };
+  $o('fuTabs').addEventListener('click', e => { const b = e.target.closest('[data-t]'); if(b){ tab = b.dataset.t; sortKey = null; render(); } });
+  $o('fuHead').addEventListener('click', e => { const th = e.target.closest('[data-c]'); if(!th) return; sortDir = sortKey === th.dataset.c ? -sortDir : 1; sortKey = th.dataset.c; render(); });
+  $o('fuQ').addEventListener('input', e => { q = e.target.value; render(); });
+  $o('fuFull').addEventListener('click', () => { const f = $o('fuBox').classList.toggle('full'); $o('fuFull').textContent = f ? '🗗 Réduire' : '⛶ Agrandir'; });
+  $o('fuClose').addEventListener('click', () => ov.remove());
+  $o('fuCsv').addEventListener('click', () => {
+    const L = cur(), rows = visible();
+    const csv = [L.cols.map(c => FU_COLS[c].t).join(';')].concat(rows.map(r => L.cols.map(c => { const v = c === 'ht' ? String(r.ht).replace('.', ',') : FU_COLS[c].k(r); return '"' + String(v).replace(/"/g, '""') + '"'; }).join(';'))).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'suivi_devis_' + cur().id + '.csv'; document.body.appendChild(a); a.click(); a.remove();
+  });
+  render();
+}
+document.getElementById('missingAxBtn').addEventListener('click', () => { openFollowUp().catch(e => alert('Suivi impossible : ' + e.message)); });document.getElementById('listFilters').addEventListener('change', e => { listFilter = e.target.value; renderDraftList(); });
 document.getElementById('listClient').addEventListener('change', e => { listClient = e.target.value; renderDraftList(); });
 // Actualiser : recharge la liste (devis créés ou modifiés sur d'autres postes) et relève le suivi
 // (ouvertures, acceptations en ligne). Le devis ouvert n'est pas touché.
@@ -4163,8 +4304,8 @@ function dmPdfRows(items){
 function dmParseOrder(pages){
   const out = { numero: '', recipient: '', items: [], sections: [] };
   let item = null, section = '', buf = [];
-  const flush = (lines) => lines.forEach(l => {
-    if(item && item.lastY - l.y <= 26){ item.sub.push(l.t); item.lastY = l.y; }
+  const flush = (lines, maxGap) => lines.forEach(l => {
+    if(item && item.lastY - l.y <= (maxGap || 26)){ item.sub.push(l.t); item.lastY = l.y; }
     else { section = l.t; out.sections.push(l.t); item = null; }
   });
   pages.forEach((items, pi) => {
@@ -4182,6 +4323,15 @@ function dmParseOrder(pages){
         if(n && !out.numero){ out.numero = n.s.trim(); out._nx = n.x; out._ny = r.y; }
       }
       if(out.numero){
+        out.addr = [];
+        for(const r of rows.slice(0, hi)){
+          if(r.y >= out._ny) continue;
+          const t = r.cells.filter(c => c.x >= 250).map(c => c.s.trim());
+          if(!t.length) continue;
+          if(/^T[ée]l/i.test(t[0])){ const ph = t.find(s => /^\+?[\d\s.]{9,}$/.test(s)); if(ph) out.addr.push(ph); break; }
+          if(/^N° TVA/i.test(t[0])) break;
+          out.addr.push(t.join(' '));
+        }
         for(const r of rows.slice(0, hi)){
           if(r.y >= out._ny) continue;
           const c = r.cells.find(c => Math.abs(c.x - out._nx) <= 25 && /[a-zà-ÿ]/i.test(c.s) && !/^(N°|SIRET|Tél|Tel|Capital|R\.C\.S|Fax|Mail)/i.test(c.s.trim()));
@@ -4213,7 +4363,7 @@ function dmParseOrder(pages){
       }else if(desig) buf.push({ y: r.y, t: desig });
       void txt;
     }
-    flush(buf); buf = [];
+    flush(buf, 90); buf = []; // fin du tableau : plus d'article suivant, les lignes restantes détaillent le dernier
   });
   out.items.forEach(it => {
     it.variants = it.sub.filter(s => /^[-–•]\s*/.test(s)).map(s => s.replace(/^[-–•]\s*/, '').trim());
@@ -4259,7 +4409,7 @@ function dmCombineOrders(demande, detail, products){
     const key = a.ref + '|' + (b ? b.ref : '');
     const known = refMap[key] && products.find(p => String(p.id) === String(refMap[key]));
     const prod = known || dmMatchProduct([b ? b.desig : '', a.desig, ctx && ctx !== b ? ctx.desig : ''].join(' '), products);
-    const base = { key, matchText: [b ? b.desig : '', a.desig, ctx && ctx !== b ? ctx.desig : ''].join(' ').trim(), cd0Ref: a.ref, cd0Price: a.pu, productId: prod ? prod.id : null, productName: prod ? prod.name : '', productCode: prod ? prod.product_code || '' : '', on: true };
+    const base = { known: !!known, key, matchText: [b ? b.desig : '', a.desig, ctx && ctx !== b ? ctx.desig : ''].join(' ').trim(), cd0Ref: a.ref, cd0Price: a.pu, productId: prod ? prod.id : null, productName: prod ? prod.name : '', productCode: prod ? prod.product_code || '' : '', on: true };
     const price = prod && Number(prod.price) > 0 ? Number(prod.price) : (a.pu || 0);
     // le bon compte parfois à l'unité ce que l'article Axonaut vend par lot (8 galons à 4,30 € =
     // 4 « poses de 2 galons » à 8,60 €) : si le prix de l'article est un multiple exact, on divise
@@ -4279,6 +4429,95 @@ function dmCombineOrders(demande, detail, products){
   });
   return rows;
 }
+// Adresse de livraison d'un bon : les lignes sous « Livraison : », jusqu'au téléphone
+function dmDeliveryText(o){
+  const s = (o && o.sections) || [];
+  const i = s.findIndex(x => /^livraison\s*:?$/i.test(x.trim()));
+  if(i < 0) return ((o && o.addr) || []).join('\n');
+  const out = [];
+  for(const x of s.slice(i + 1, i + 9)){
+    out.push(x.trim());
+    if(/^\+?[\d\s.\-()]{9,}$/.test(x.trim())) break;
+  }
+  return out.join('\n');
+}
+// Articles déjà vendus à ce client (devis de l'appli et devis Axonaut) : de quoi retrouver l'article
+// d'un bon de commande d'après son prix et son libellé, et reprendre la présentation de la ligne.
+function dmClientHistory(client){
+  if(!client || !client.id) return [];
+  const out = [];
+  const seen = new Set();
+  drafts.forEach(x => {
+    const d = x.draft;
+    if(!d.client || String(d.client.id) !== String(client.id)) return;
+    seen.add(String(d.numero));
+    (d.lines || []).forEach(l => { if(l.productId && l.type !== 'section') out.push({ productId: l.productId, name: l.name || '', code: l.productCode || '', price: num(l.price), desc: String(l.description || ''), date: d.date || '' }); });
+  });
+  axQuotesRaw.filter(q => String(q.company_id) === String(client.id) && !seen.has(String(q.number))).forEach(q => (q.quotation_lines || []).forEach(l => {
+    if(l.product_id) out.push({ productId: l.product_id, name: l.product_name || l.name || '', code: l.product_code || '', price: Number(l.price) || 0, desc: axText(l.details || ''), date: String(q.date || '').slice(0, 10) });
+  }));
+  return out;
+}
+const DM_COLORS = 'noir|blanc|marine|bleu roi|bleu ciel|bleu|rouge|vert fonc[ée]|vert|jaune|gris anthracite|gris|rose p[âa]le|rose|orange|violet|marron|beige|caramel|cr[èe]me|prune|bordeaux|turquoise|argent|or|fuchsia|lilas|camel|chocolat';
+function dmFillDesc(tpl, text, headerWord){
+  const lines = String(tpl || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').split('\n').map(s => s.trim()).filter(Boolean);
+  if(!lines.length) return '';
+  const cap = s => s.replace(/\s+/g, ' ').trim().toLowerCase().replace(/(^|[\s\-'’])([a-zà-ÿ])/g, (_, a, b) => a + b.toUpperCase());
+  const colorRe = '(' + DM_COLORS + ')s?';
+  const tl = String(text || '').split('\n').map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const t = tl.join(' ');
+  const after = re => { const m = t.match(new RegExp(re.source.replace('COLOR', colorRe), 'i')); return m ? cap(m[1]) : ''; };
+  const isBrod = /brod/i.test(lines[0]);
+  let couleur = '';
+  if(!isBrod){
+    for(const l of tl){
+      if(/galon|lis[eé]r[eé]|\bpp\b|ppoil|passe-?poil|urgent/i.test(l)) continue;
+      const m = l.match(new RegExp('\\b' + colorRe + 's?\\b', 'i'));
+      if(m){ couleur = cap(m[1]); break; }
+    }
+  }
+  const brod = (() => { for(const l of tl){ const m = l.match(/broderie\s+(?:de\s+|d['’]\s*)?(.+?)\s*$/i); if(m && !/^unitaire$/i.test(m[1])) return cap(m[1]); } return ''; })();
+  const out = [headerWord || lines[0]];
+  lines.slice(1).forEach(l => {
+    const m = l.match(/^(.+?)\s*:\s*(.*)$/);
+    if(!m){ return; }
+    const k = norm(m[1]);
+    let v = '';
+    if(k === 'couleur') v = couleur;
+    else if(k === 'galon ext') v = after(/(?:lis[eé]r[eé]|galon\s+ext\S*|galon(?!\s+int))\s+(?:de\s+)?COLOR\b/);
+    else if(k === 'galon int') v = after(/galon\s+int\S*\s+(?:de\s+)?COLOR\b/) || (after(/(?:\bpp\b|ppoil|passe-?poil)\s+(?:de\s+)?COLOR\b/) ? 'PP ' + after(/(?:\bpp\b|ppoil|passe-?poil)\s+(?:de\s+)?COLOR\b/) : '');
+    else if(k === 'broderie') v = (/^texte\b/i.test(m[2]) && brod ? 'Texte ' : '') + brod;
+    out.push(m[1] + ' : ' + v);
+  });
+  return out.join('\n');
+}
+// Choisit, pour chaque ligne du bon, l'article déjà vendu à ce client qui a le même prix et le même sujet
+function dmRefine(rows, hist, ctx){
+  if(!hist.length) return;
+  const tokOv = (a, b) => { const tb = new Set(dmTokens(b)); return dmTokens(a).filter(w => tb.has(w)).length; };
+  const byProd = new Map();
+  hist.forEach(h => { const e = byProd.get(String(h.productId)) || { items: [], count: 0, productId: h.productId, name: h.name, code: h.code, price: h.price }; e.items.push(h); e.count++; byProd.set(String(h.productId), e); });
+  rows.forEach(r => {
+    if(r.known) return;
+    const text = [r.matchText, r.description, ctx].join(' ');
+    let best = null, bs = 0;
+    byProd.forEach(e => {
+      if(r.cd0Price == null || Math.abs(e.price - r.cd0Price) > 0.011) return;
+      const ov = tokOv(text, e.name + ' ' + e.items[0].desc);
+      if(!ov) return;
+      const s = ov + Math.min(e.count, 40) / 40;
+      if(s > bs){ bs = s; best = e; }
+    });
+    if(!best) return;
+    const n = norm(ctx + ' ' + r.description);
+    const kind = ['sport', 'classique', 'americain', 'cso', 'western'].find(k => n.includes(k));
+    const sorted = best.items.slice().sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const tpl = (kind && sorted.find(x => norm(String(x.desc).split(/\n|<br/i)[0]).includes(kind))) || sorted.find(x => /:/.test(x.desc)) || sorted[0];
+    Object.assign(r, { productId: best.productId, productName: best.name, productCode: best.code, label: best.name, price: best.price, refined: true });
+    const filled = dmFillDesc(tpl.desc, ctx, null);
+    if(filled && filled.split('\n').length > 1) r.description = filled;
+  });
+}
 async function dmOrderProposals(mails, products){
   if(!(window.csbHost && window.csbHost.pdfText)) return null;
   const pdfs = [];
@@ -4293,6 +4532,8 @@ async function dmOrderProposals(mails, products){
   const detail = parsed.find(o => o !== demande && /^CDE?[1-9]/.test(numOf(o))) || parsed.find(o => o !== demande) || null;
   const short = o => numOf(o).replace(/^CDE?/, '');
   return {
+    delivery: dmDeliveryText(detail || demande),
+    ctx: detail ? detail.items.map(i => [i.desig].concat(i.details).join('\n')).join('\n') : '',
     title: ['Cde ' + short(demande), detail ? short(detail) : '', (detail && (detail.recipient || detail.sections[0])) || demande.sections[0] || ''].filter(Boolean).join(' / '),
     rows: dmCombineOrders(demande, detail, products),
     from: [demande.filename, detail && detail.filename].filter(Boolean).join(' + ')
@@ -4389,10 +4630,41 @@ async function dmCreateFromMail(p){
   setSaveState('Création depuis le mail…');
   await saveCurrent();
   if(!currentRecId || current !== d){ alert("Le devis n'a pas pu être enregistré."); return; }
-  // objet du devis d'après les bons de commande joints (« Cde 0457 / 3842 / client »), s'il y en a
+  // prédevis d'après les bons de commande joints : objet, lignes (articles déjà vendus à ce client),
+  // adresse de livraison
   try{
-    const order = await dmOrderProposals(p.mails, []);
-    if(order && order.title && current === d){ d.title = order.title; await saveCurrent(); renderEditor(); }
+    const products = await dmLoadProductsQuick();
+    try{ if(!axLoaded && !axLoading) await loadAxonautQuotes(); }catch(e){}
+    const order = await dmOrderProposals(p.mails, products);
+    if(order && current === d){
+      if(order.title) d.title = order.title;
+      dmRefine(order.rows, dmClientHistory(d.client), order.ctx);
+      const tax = (taxRates && taxRates.includes(20)) ? 20 : ((taxRates && taxRates[0]) || 20);
+      order.rows.filter(x => x.on !== false && x.qty > 0).forEach(x => {
+        const prod = x.productId ? products.find(pp => String(pp.id) === String(x.productId)) : null;
+        let line;
+        if(prod){ line = lineFromProduct(prod); line.description = x.description || line.description; }
+        else line = { type: 'free', productId: null, productCode: '', name: x.label || 'Ligne', description: x.description || '', quantity: 1, price: 0, taxRate: tax, unit: '', discountPercent: 0, cost: '' };
+        line.quantity = x.qty;
+        if(x.price != null && x.price !== '') line.price = Number(x.price);
+        d.lines.push(line);
+      });
+      if(order.delivery){
+        const a = parseAdresse(order.delivery);
+        // bon Sage : « contact, société, adresse » — le contact passe avant la société
+        const raw = order.delivery.split('\n').map(s => s.trim());
+        if(raw.length >= 5 && !/\d/.test(raw[0]) && !/\d/.test(raw[1]) && /\d/.test(raw[2]) && a.contact){ const s = a.nomSoc; a.nomSoc = a.contact; a.contact = s; }
+        d.livraison = Object.assign({}, d.livraison || {}, a);
+      }
+      const urgent = String(order.ctx || '').split('\n').map(s => s.trim()).find(s => /urgent|pour le \d{1,2}\/\d{1,2}/i.test(s));
+      if(urgent && !d.comments) d.comments = urgent.toLowerCase().replace(/^./, c => c.toUpperCase());
+      if(urgent){ // aussi dans le commentaire de la commande (fabrication, bon de livraison)
+        const txt = urgent.toLowerCase().replace(/^./, c => c.toUpperCase());
+        try{ const k = 'commentaire_commande_' + prodKey(); const cur = await fetchSharedSetting(k); if(!cur) await saveSharedSetting(k, txt); }catch(e){ console.warn('commentaire de la commande', e); }
+      }
+      if(d.lines.length) d.historique.push({ date: new Date().toISOString(), user: userName(), action: `Prédevis : ${d.lines.length} ligne(s) pré-remplie(s) d'après ${order.from}${order.delivery ? ' et adresse de livraison reprise' : ''} — à vérifier` });
+      await saveCurrent(); renderEditor();
+    }
   }catch(e){ console.warn('bons de commande', e); }
   // mails et pièces jointes dans les documents « Demande de prix »
   const files = [];
@@ -4402,7 +4674,13 @@ async function dmCreateFromMail(p){
     (m.attachments || []).forEach(a => files.push(dmB64File(a)));
   });
   if(files.length && isAdmin() && current === d){
-    try{ await uploadDocuments(files, 'demande_prix'); }catch(e){ console.warn('documents', e); }
+    // les images jointes (maquettes, logos…) servent à la fabrication ; mails et PDF restent dans la demande de prix
+    const isImg = f => /^image\//.test(f.type) && f.size >= 30000; // les petites images sont des logos de signature
+    try{
+      const fab = files.filter(isImg), rest = files.filter(f => !isImg(f));
+      if(rest.length) await uploadDocuments(rest, 'demande_prix');
+      if(fab.length) await uploadDocuments(fab, 'fabrication');
+    }catch(e){ console.warn('documents', e); }
   }
 }
 

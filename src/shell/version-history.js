@@ -2,6 +2,12 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.85', items: [
+    "Lettrage DST : chaque lettre peut être déplacée horizontalement (souris ou flèches)",
+    "Devis : bouton Suivi devis / Axonaut (absents d'Axonaut, commandes non facturées, devis sans suite)",
+    "Devis : les factures Axonaut sont détectées automatiquement et un devis facturé n'est plus écrasé",
+    "Mail : Créer le devis préremplit les lignes, la livraison, le commentaire de commande et classe les images en fabrication",
+  ]},
   { v: '0.2.84', items: [
     "Lettrage DST : alphabets avec minuscules, accents et écriture penchée",
     "Casaque : à l'import Excel, chaque vignette va sur la bonne ligne ; un réimport corrige les vignettes mal placées",
