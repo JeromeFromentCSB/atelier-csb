@@ -325,6 +325,7 @@
     moduleOrder.forEach((mod) => {
       if (mod.hidden) return;
       const allowed = CSBAuth.hasModuleAccess(mod.id);
+      if (!allowed) return; // module sans accès : masqué (et non grisé)
       const item = document.createElement('div');
       item.className = 'nav-item' + (mod.id === activeModuleId ? ' active' : '') + (allowed ? '' : ' locked');
       item.innerHTML = `<span class="icon">${mod.icon}</span><span class="label">${mod.label}</span>` +

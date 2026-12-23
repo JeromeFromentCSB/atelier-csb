@@ -2,6 +2,12 @@
 // (en haut à droite du bandeau). À mettre à jour à chaque nouvelle version publiée — ajouter
 // une entrée en tête de tableau (ordre décroissant, la plus récente en premier).
 const APP_VERSION_HISTORY = [
+  { v: '0.2.86', items: [
+    "Factures : RIB complet (clé incluse) et plus de mention « Ce devis est valable … »",
+    "Avancement : l'onglet s'ouvre sur les commandes finies non facturées",
+    "Liste des commandes : colonnes N° Projet et Client retirées",
+    "Menu de gauche : les modules sans accès sont masqués",
+  ]},
   { v: '0.2.85', items: [
     "Lettrage DST : chaque lettre peut être déplacée horizontalement (souris ou flèches)",
     "Devis : bouton Suivi devis / Axonaut (absents d'Axonaut, commandes non facturées, devis sans suite)",

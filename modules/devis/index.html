@@ -1792,7 +1792,7 @@ async function buildQuotePdfHtml(d){
   ].filter(Boolean).map(e).join('<br>');
   const notes = [
     d.comments ? `<div class="nb">${nl2br(d.comments)}</div>` : '',
-    d.paymentTerms ? `<div class="nb"><b>Modalités et conditions de règlement :</b><br>${nl2br(d.paymentTerms)}</div>` : '',
+    d.paymentTerms ? `<div class="nb"><b>Modalités et conditions de règlement :</b><br>${nl2br(completeRib(d.paymentTerms))}</div>` : '',
     d.mandatoryMentions ? `<div class="nb">${nl2br(d.mandatoryMentions)}</div>` : ''
   ].filter(Boolean).join('');
   const lieuDate = [at.ville, 'le ' + fmtDateFr(d.date)].filter(Boolean).join(', ');
@@ -2801,6 +2801,34 @@ function vatMention(r){
   return '';
 }
 
+// ---------- RIB complet et mentions de facture ----------
+function ibanValide(s){
+  const v = String(s || '').replace(/\s/g, '').toUpperCase();
+  if(!/^FR\d{2}[0-9A-Z]{23}$/.test(v)) return false;
+  let r = 0;
+  for(const c of v.slice(4) + v.slice(0, 4)) for(const n of String(parseInt(c, 36))) r = (r * 10 + Number(n)) % 97;
+  return r === 1;
+}
+const IBAN_RE = /FR\d{2}(?:[ \u00a0]?[0-9A-Z]){10,30}/g;
+// IBAN tronqué (clé RIB manquante) : remplacé par le même IBAN complet, trouvé dans les réglages ou un autre devis.
+function completeRib(text){
+  return String(text || '').replace(IBAN_RE, m => {
+    const court = m.replace(/\s/g, '');
+    if(ibanValide(court)) return m;
+    const sources = [((moduleSettings || {}).atelier || {}).conditionsDefaut].concat(drafts.map(x => x.draft.paymentTerms));
+    for(const src of sources) for(const c of String(src || '').match(IBAN_RE) || []){
+      const v = c.replace(/\s/g, '');
+      if(ibanValide(v) && v.startsWith(court)) return v;
+    }
+    return m;
+  });
+}
+function ribIncomplet(text){ return (String(text || '').match(IBAN_RE) || []).some(m => !ibanValide(m)); }
+// La validité « Ce devis est valable … » n'a rien à faire sur une facture.
+function mentionsFacture(text){
+  return String(text || '').replace(/(?:ce|le) devis est valable[^.\/\n<]*\.?[ \t]*\/?[ \t]*/gi, '').trim();
+}
+
 function buildInvoicePayload(d, opts){
   opts = opts || {};
   const products = buildAxonautProducts(d);
@@ -2809,7 +2837,7 @@ function buildInvoicePayload(d, opts){
   if(d.linkedContractId) payload.contract_id = Number(d.linkedContractId); // commande Axonaut reprise : la facture s'y rattache
   if(d.addressId) payload.company_address_id = d.addressId;
   if(d.themeId) payload.theme_id = d.themeId;
-  if((d.paymentTerms || '').trim()) payload.payment_terms = d.paymentTerms;
+  if((d.paymentTerms || '').trim()) payload.payment_terms = completeRib(d.paymentTerms);
   if((d.mandatoryMentions || '').trim()) payload.mandatory_mentions = d.mandatoryMentions;
   if(opts.mention && !String(payload.mandatory_mentions || '').includes('262')){
     payload.mandatory_mentions = [String(payload.mandatory_mentions || '').trim(), opts.mention].filter(Boolean).join('\n');
@@ -3032,6 +3060,7 @@ async function invoiceInAxonaut(qtyMap){
     if(!ok) return;
   }
   await loadModuleSettings();
+  if(ribIncomplet(completeRib(d.paymentTerms))){ alert('RIB incomplet dans les conditions de paiement : la facture n\'est pas créée.\n\nCorrige l\'IBAN (27 caractères) dans « ⚙︎ Réglages du module » ou dans les conditions de ce devis.'); return; }
   const t = computeTotals(ov);
   const freeLines = ov.lines.filter(l => l.type !== 'section' && !l.productId).length;
   let msg = !isFinal
@@ -3070,6 +3099,7 @@ async function invoiceInAxonaut(qtyMap){
     const contractId = await ensureAxonautOrder(d, ovFull, vatOpts);
     const payload = buildInvoicePayload(ov, vatOpts);
     payload.contract_id = contractId;
+    if(payload.mandatory_mentions){ const mm = mentionsFacture(payload.mandatory_mentions); if(mm) payload.mandatory_mentions = mm; else delete payload.mandatory_mentions; }
     const created = await axonaut('/invoices', 'POST', payload);
     if(!created || !created.id) throw new Error("réponse d'Axonaut inattendue");
     let inv = created;

@@ -5472,12 +5472,10 @@ const COLUMN_DEFS = {
     : escapeHtml(r.numeroCommande) },
   date: { label:'Date commande', defaultWidth:110, sortable:'date', render:r => formatDateFR(r.startDate) },
   montant: { label:'Montant HT', defaultWidth:110, sortable:'montant', align:'right', render:r => formatMontant(r.montant) },
-  projet: { label:'N° Projet', defaultWidth:90, render:r => escapeHtml(r.projectNumber || '—') },
-  client: { label:'Client', defaultWidth:160, render:r => `${escapeHtml(r.nomSoc || r.clientCompany)}${r.nomSoc && r.clientCompany ? `<span class="co">${escapeHtml(r.clientCompany)}</span>` : ''}` },
   avancement: { label:'Avancement', defaultWidth:150, render: progressCellHtml },
   statut: { label:'Statut', defaultWidth:150, render: buildStatusCellHtml },
 };
-const DEFAULT_COLUMN_ORDER = ['commande','date','montant','projet','client','avancement','statut'];
+const DEFAULT_COLUMN_ORDER = ['commande','date','montant','avancement','statut'];
 const COLUMN_STATE_KEY = 'csb_envoi_axonaut_columns_v1';
 function defaultColumnState(){
   return DEFAULT_COLUMN_ORDER.map(id => ({ id, width: COLUMN_DEFS[id].defaultWidth, visible:true }));
@@ -6242,7 +6240,7 @@ function activateTab(tab){
   if(tab === 'factures') fxOpen();
   if(tab === 'achats') acOpen();
   if(tab === 'besoins'){ const bf = document.getElementById('besoinsFrame'); if(!bf.getAttribute('src')) bf.setAttribute('src', '../besoins/index.html'); }
-  if(tab === 'avancement') avOpen();
+  if(tab === 'avancement'){ document.getElementById('avFilter').value = 'finies_nf'; avOpen(); } // arrivée sur « finies non facturées »
   if(tab === 'stats') stOpen();
   if(tab === 'suivi') scOpen();
 }

@@ -1,6 +1,6 @@
 {
   "name": "atelier-csb",
-  "version": "0.2.85",
+  "version": "0.2.86",
   "description": "Application de gestion de l'Atelier CSB (broderie) Ã¢â‚¬â€ regroupe Envoi Axonaut, Gestion Casaque, Inventaire et Stock de Fil.",
   "main": "main.js",
   "author": "Atelier CSB",
